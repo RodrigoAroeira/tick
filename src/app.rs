@@ -9,12 +9,15 @@ use std::{
 use crossterm::event::{self, Event, KeyCode};
 use unicode_width::UnicodeWidthStr;
 
-use crate::action::{Action, InsertAction, TabAction};
 use crate::globals;
 use crate::helpers;
 use crate::item::Item;
 use crate::render::Renderer;
 use crate::tab::Tab;
+use crate::{
+    action::{Action, InsertAction, TabAction},
+    list::List,
+};
 
 #[derive(Clone)]
 pub(crate) enum InsertMode {
@@ -31,10 +34,8 @@ pub(crate) enum Mode {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub todos: Vec<Item>,
-    pub dones: Vec<Item>,
-    pub todos_idx: usize,
-    pub dones_idx: usize,
+    pub todos: List,
+    pub dones: List,
     pub curr_tab: Tab,
     pub show_number: bool,
     pub mode: Mode,
@@ -53,21 +54,39 @@ impl From<io::Error> for AppSignal {
 }
 
 impl AppState {
+    fn active_list(&self) -> &List {
+        match self.curr_tab {
+            Tab::Todos => &self.todos,
+            Tab::Dones => &self.dones,
+        }
+    }
+
+    fn active_list_mut(&mut self) -> &mut List {
+        match self.curr_tab {
+            Tab::Todos => &mut self.todos,
+            Tab::Dones => &mut self.dones,
+        }
+    }
+
     fn enter_press(&mut self) {
         match self.curr_tab {
             Tab::Todos => {
-                if self.todos.is_empty() {
+                let idx = self.todos.idx();
+                let Some(value) = self.todos.items_mut().get_mut(idx) else {
                     return;
-                }
-                let value = self.todos.remove(self.todos_idx);
-                self.dones.push(value);
+                };
+                value.set_done(true);
+                let value = self.todos.items_mut().remove(idx);
+                self.dones.items_mut().push(value);
             }
             Tab::Dones => {
-                if self.dones.is_empty() {
+                let idx = self.dones.idx();
+                let Some(value) = self.dones.items_mut().get_mut(idx) else {
                     return;
-                }
-                let value = self.dones.remove(self.dones_idx);
-                self.todos.push(value);
+                };
+                value.set_done(false);
+                let value = self.dones.items_mut().remove(idx);
+                self.todos.items_mut().push(value);
             }
         }
     }
@@ -81,60 +100,52 @@ impl AppState {
     }
 
     fn cursor_move(&mut self, direction: KeyCode) {
-        let idx = match self.curr_tab {
-            Tab::Todos => &mut self.todos_idx,
-            Tab::Dones => &mut self.dones_idx,
+        let delta = match direction {
+            KeyCode::Up => -1,
+            KeyCode::Down => 1,
+            _ => unreachable!(),
         };
-        match direction {
-            KeyCode::Down => *idx += 1,
-            KeyCode::Up => *idx = idx.saturating_sub(1),
-            _ => unreachable!("This spot should't be reachable"),
-        };
+        self.active_list_mut().move_cursor_by(delta);
     }
 
     fn delete(&mut self) {
-        let (target_vec, idx) = match self.curr_tab {
-            Tab::Todos => (&mut self.todos, &self.todos_idx),
-            Tab::Dones => (&mut self.dones, &self.dones_idx),
-        };
-        if target_vec.is_empty() {
+        let list = self.active_list_mut();
+        if list.items().is_empty() {
             return;
         }
-        target_vec.remove(*idx);
+        let idx = list.idx();
+        list.items_mut().remove(idx);
     }
 
     fn move_item(&mut self, direction: KeyCode) {
-        let (vec, idx) = match self.curr_tab {
-            Tab::Todos => (&mut self.todos, &mut self.todos_idx),
-            Tab::Dones => (&mut self.dones, &mut self.dones_idx),
-        };
-        if vec.is_empty() {
+        let list = self.active_list_mut();
+        if list.items().is_empty() {
             return;
         }
-        let idx_val = *idx;
+        let idx_val = list.idx();
         let new_idx = match direction {
-            KeyCode::Down => (idx_val + 1).min(vec.len() - 1),
+            KeyCode::Down => (idx_val + 1).min(list.items().len() - 1),
             KeyCode::Up => idx_val.saturating_sub(1),
             _ => unreachable!(),
         };
-        vec.swap(idx_val, new_idx);
-        *idx = new_idx;
+        list.items_mut().swap(idx_val, new_idx);
+        list.set_idx(new_idx);
     }
 
     fn start_insert(&mut self, direction: KeyCode) {
         self.mode = Mode::Insert(InsertMode::New);
-        let (list, idx) = match self.curr_tab {
-            Tab::Todos => (&mut self.todos, &mut self.todos_idx),
-            Tab::Dones => (&mut self.dones, &mut self.dones_idx),
-        };
+        let done = matches!(self.curr_tab, Tab::Dones);
+        let list = self.active_list_mut();
         let insert_idx = match direction {
-            KeyCode::Up => *idx,
-            KeyCode::Down => *idx + 1,
+            KeyCode::Up => list.idx(),
+            KeyCode::Down => list.idx() + 1,
             _ => unreachable!(),
         }
-        .clamp(0, list.len());
-        list.insert(insert_idx, Item::default());
-        *idx = insert_idx;
+        .clamp(0, list.items().len());
+        let mut item = Item::default();
+        item.set_done(done);
+        list.items_mut().insert(insert_idx, item);
+        list.set_idx(insert_idx);
     }
 
     fn start_edit(&mut self) {
@@ -144,21 +155,27 @@ impl AppState {
     }
 
     fn insert_action(&mut self, action: InsertAction) {
-        let buf = match self.curr_tab {
-            Tab::Todos => self.todos.get_mut(self.todos_idx).unwrap(),
-            Tab::Dones => self.dones.get_mut(self.dones_idx).unwrap(),
-        };
         match action {
             InsertAction::Enter => self.mode = Mode::Normal,
-            InsertAction::Cancel => {
-                match mem::replace(&mut self.mode, Mode::Normal) {
-                    Mode::Insert(InsertMode::Edit(snap)) => buf.set_title(snap),
-                    Mode::Insert(InsertMode::New) => self.delete(),
-                    _ => unreachable!(),
-                };
+            InsertAction::Cancel => match mem::replace(&mut self.mode, Mode::Normal) {
+                Mode::Insert(InsertMode::Edit(snap)) => {
+                    if let Some(buf) = self.active_list_mut().selected_mut() {
+                        buf.set_title(snap);
+                    }
+                }
+                Mode::Insert(InsertMode::New) => self.delete(),
+                _ => unreachable!(),
+            },
+            InsertAction::Char(c) => {
+                if let Some(buf) = self.active_list_mut().selected_mut() {
+                    buf.title_mut().push(c);
+                }
             }
-            InsertAction::Char(c) => buf.title_mut().push(c),
-            InsertAction::DeleteChar => _ = buf.title_mut().pop(),
+            InsertAction::DeleteChar => {
+                if let Some(buf) = self.active_list_mut().selected_mut() {
+                    buf.title_mut().pop();
+                }
+            }
         }
     }
 
@@ -178,24 +195,16 @@ impl AppState {
     }
 
     fn get_current_buffer(&self) -> Option<&str> {
-        match self.curr_tab {
-            Tab::Todos => self.todos.get(self.todos_idx),
-            Tab::Dones => self.dones.get(self.dones_idx),
-        }
-        .map(Item::title)
+        self.active_list().selected().map(Item::title)
     }
 
     fn goto_list_pos(&mut self, pos: usize) {
-        let idx = match self.curr_tab {
-            Tab::Todos => &mut self.todos_idx,
-            Tab::Dones => &mut self.dones_idx,
-        };
-        *idx = pos;
+        self.active_list_mut().set_idx(pos);
     }
 
     fn clamp_indexes(&mut self) {
-        self.todos_idx = self.todos_idx.clamp(0, self.todos.len().saturating_sub(1));
-        self.dones_idx = self.dones_idx.clamp(0, self.dones.len().saturating_sub(1));
+        self.todos.clamp_idx();
+        self.dones.clamp_idx();
     }
 }
 
@@ -219,8 +228,6 @@ impl App {
             curr_state: AppState {
                 todos,
                 dones,
-                todos_idx: 0,
-                dones_idx: 0,
                 curr_tab: Tab::Todos,
                 show_number: false,
                 mode: Mode::Normal,
@@ -456,19 +463,19 @@ impl App {
             match self.curr_state.curr_tab {
                 Tab::Todos => draw_items(
                     r,
-                    &self.curr_state.todos,
+                    self.curr_state.todos.items(),
                     globals::TODO_INDICATOR,
                     true,
-                    self.curr_state.todos_idx,
+                    self.curr_state.todos.idx(),
                     0,
                     full_width,
                 )?,
                 Tab::Dones => draw_items(
                     r,
-                    &self.curr_state.dones,
+                    self.curr_state.dones.items(),
                     globals::DONE_INDICATOR,
                     true,
-                    self.curr_state.dones_idx,
+                    self.curr_state.dones.idx(),
                     0,
                     full_width,
                 )?,
@@ -478,19 +485,19 @@ impl App {
             let right_width = (cols - col_mid) as usize;
             draw_items(
                 r,
-                &self.curr_state.todos,
+                self.curr_state.todos.items(),
                 globals::TODO_INDICATOR,
                 matches!(self.curr_state.curr_tab, Tab::Todos),
-                self.curr_state.todos_idx,
+                self.curr_state.todos.idx(),
                 0,
                 left_width,
             )?;
             draw_items(
                 r,
-                &self.curr_state.dones,
+                self.curr_state.dones.items(),
                 globals::DONE_INDICATOR,
                 matches!(self.curr_state.curr_tab, Tab::Dones),
-                self.curr_state.dones_idx,
+                self.curr_state.dones.idx(),
                 col_mid,
                 right_width,
             )?;
@@ -541,8 +548,8 @@ impl App {
 
     fn save(&self) -> io::Result<()> {
         let path = &self.file_path;
-        if self.curr_state.todos.is_empty()
-            && self.curr_state.dones.is_empty()
+        if self.curr_state.todos.items().is_empty()
+            && self.curr_state.dones.items().is_empty()
             && !self.file_path.exists()
         {
             return Ok(());
@@ -555,8 +562,8 @@ impl App {
             }
             Ok(())
         };
-        write_to_file(&self.curr_state.todos, globals::TODO_PREFIX)?;
-        write_to_file(&self.curr_state.dones, globals::DONE_PREFIX)?;
+        write_to_file(self.curr_state.todos.items(), globals::TODO_PREFIX)?;
+        write_to_file(self.curr_state.dones.items(), globals::DONE_PREFIX)?;
         tmp_file.flush()?;
         std::fs::rename(tmp_path, path)?;
         Ok(())
@@ -591,10 +598,14 @@ mod tests {
 
     fn state(todos: &[&str], dones: &[&str]) -> AppState {
         AppState {
-            todos: todos.iter().map(|s| Item::new(s.to_string())).collect(),
-            dones: dones.iter().map(|s| Item::new(s.to_string())).collect(),
-            todos_idx: 0,
-            dones_idx: 0,
+            todos: todos
+                .iter()
+                .map(|s| Item::new(s.to_string(), false))
+                .collect(),
+            dones: dones
+                .iter()
+                .map(|s| Item::new(s.to_string(), true))
+                .collect(),
             curr_tab: Tab::Todos,
             show_number: false,
             mode: Mode::Normal,
@@ -609,8 +620,8 @@ mod tests {
     fn test_enter_press_moves_todo_to_done() {
         let mut s = state(&["task1", "task2"], &[]);
         s.enter_press();
-        assert_eq!(titles(&s.todos), ["task2"]);
-        assert_eq!(titles(&s.dones), ["task1"]);
+        assert_eq!(titles(s.todos.items()), ["task2"]);
+        assert_eq!(titles(s.dones.items()), ["task1"]);
     }
 
     #[test]
@@ -618,16 +629,36 @@ mod tests {
         let mut s = state(&[], &["done1", "done2"]);
         s.curr_tab = Tab::Dones;
         s.enter_press();
-        assert_eq!(titles(&s.dones), ["done2"]);
-        assert_eq!(titles(&s.todos), ["done1"]);
+        assert_eq!(titles(s.dones.items()), ["done2"]);
+        assert_eq!(titles(s.todos.items()), ["done1"]);
+    }
+
+    #[test]
+    fn test_enter_press_sets_done_status() {
+        let mut s = state(&["task1"], &[]);
+        s.enter_press();
+        assert!(s.dones.items()[0].done());
+        assert_eq!(s.dones.items()[0].title(), "task1");
+
+        s.curr_tab = Tab::Dones;
+        s.enter_press();
+        assert!(!s.todos.items()[0].done());
+    }
+
+    #[test]
+    fn test_start_insert_in_dones_sets_done_status() {
+        let mut s = state(&[], &["done1"]);
+        s.curr_tab = Tab::Dones;
+        s.start_insert(KeyCode::Down);
+        assert!(s.dones.items().iter().all(Item::done));
     }
 
     #[test]
     fn test_enter_press_empty_todos() {
         let mut s = state(&[], &["done1"]);
         s.enter_press();
-        assert!(s.todos.is_empty());
-        assert_eq!(titles(&s.dones), ["done1"]);
+        assert!(s.todos.items().is_empty());
+        assert_eq!(titles(s.dones.items()), ["done1"]);
     }
 
     #[test]
@@ -635,8 +666,8 @@ mod tests {
         let mut s = state(&["task1"], &[]);
         s.curr_tab = Tab::Dones;
         s.enter_press();
-        assert!(s.dones.is_empty());
-        assert_eq!(titles(&s.todos), ["task1"]);
+        assert!(s.dones.items().is_empty());
+        assert_eq!(titles(s.todos.items()), ["task1"]);
     }
 
     #[test]
@@ -662,24 +693,24 @@ mod tests {
     fn test_cursor_move_down_in_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.cursor_move(KeyCode::Down);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(s.todos.idx(), 1);
         s.cursor_move(KeyCode::Down);
-        assert_eq!(s.todos_idx, 2);
+        assert_eq!(s.todos.idx(), 2);
     }
 
     #[test]
     fn test_cursor_move_up_in_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
-        s.todos_idx = 2;
+        s.todos.set_idx(2);
         s.cursor_move(KeyCode::Up);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(s.todos.idx(), 1);
     }
 
     #[test]
     fn test_cursor_move_up_at_zero_stays_zero() {
         let mut s = state(&["a", "b"], &[]);
         s.cursor_move(KeyCode::Up);
-        assert_eq!(s.todos_idx, 0);
+        assert_eq!(s.todos.idx(), 0);
     }
 
     #[test]
@@ -687,14 +718,14 @@ mod tests {
         let mut s = state(&[], &["x", "y"]);
         s.curr_tab = Tab::Dones;
         s.cursor_move(KeyCode::Down);
-        assert_eq!(s.dones_idx, 1);
+        assert_eq!(s.dones.idx(), 1);
     }
 
     #[test]
     fn test_delete_removes_from_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.delete();
-        assert_eq!(titles(&s.todos), ["b", "c"]);
+        assert_eq!(titles(s.todos.items()), ["b", "c"]);
     }
 
     #[test]
@@ -702,71 +733,71 @@ mod tests {
         let mut s = state(&[], &["x", "y"]);
         s.curr_tab = Tab::Dones;
         s.delete();
-        assert_eq!(titles(&s.dones), ["y"]);
+        assert_eq!(titles(s.dones.items()), ["y"]);
     }
 
     #[test]
     fn test_delete_empty_list() {
         let mut s = state(&[], &[]);
         s.delete();
-        assert!(s.todos.is_empty());
+        assert!(s.todos.items().is_empty());
     }
 
     #[test]
     fn test_delete_respects_index() {
         let mut s = state(&["a", "b", "c"], &[]);
-        s.todos_idx = 1;
+        s.todos.set_idx(1);
         s.delete();
-        assert_eq!(titles(&s.todos), ["a", "c"]);
+        assert_eq!(titles(s.todos.items()), ["a", "c"]);
     }
 
     #[test]
     fn test_move_item_down_swaps_in_todos() {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Down);
-        assert_eq!(titles(&s.todos), ["b", "a"]);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(titles(s.todos.items()), ["b", "a"]);
+        assert_eq!(s.todos.idx(), 1);
     }
 
     #[test]
     fn test_move_item_up_swaps_in_todos() {
         let mut s = state(&["a", "b"], &[]);
-        s.todos_idx = 1;
+        s.todos.set_idx(1);
         s.move_item(KeyCode::Up);
-        assert_eq!(titles(&s.todos), ["b", "a"]);
-        assert_eq!(s.todos_idx, 0);
+        assert_eq!(titles(s.todos.items()), ["b", "a"]);
+        assert_eq!(s.todos.idx(), 0);
     }
 
     #[test]
     fn test_move_item_down_at_bottom_stays() {
         let mut s = state(&["a", "b"], &[]);
-        s.todos_idx = 1;
+        s.todos.set_idx(1);
         s.move_item(KeyCode::Down);
-        assert_eq!(titles(&s.todos), ["a", "b"]);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(titles(s.todos.items()), ["a", "b"]);
+        assert_eq!(s.todos.idx(), 1);
     }
 
     #[test]
     fn test_move_item_up_at_top_stays() {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Up);
-        assert_eq!(titles(&s.todos), ["a", "b"]);
-        assert_eq!(s.todos_idx, 0);
+        assert_eq!(titles(s.todos.items()), ["a", "b"]);
+        assert_eq!(s.todos.idx(), 0);
     }
 
     #[test]
     fn test_move_item_empty_list() {
         let mut s = state(&[], &[]);
         s.move_item(KeyCode::Down);
-        assert!(s.todos.is_empty());
+        assert!(s.todos.items().is_empty());
     }
 
     #[test]
     fn test_start_insert_above_current() {
         let mut s = state(&["b", "c"], &[]);
         s.start_insert(KeyCode::Up);
-        assert_eq!(titles(&s.todos), ["", "b", "c"]);
-        assert_eq!(s.todos_idx, 0);
+        assert_eq!(titles(s.todos.items()), ["", "b", "c"]);
+        assert_eq!(s.todos.idx(), 0);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
 
@@ -774,18 +805,18 @@ mod tests {
     fn test_start_insert_below_current() {
         let mut s = state(&["a", "c"], &[]);
         s.start_insert(KeyCode::Down);
-        assert_eq!(titles(&s.todos), ["a", "", "c"]);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(titles(s.todos.items()), ["a", "", "c"]);
+        assert_eq!(s.todos.idx(), 1);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
 
     #[test]
     fn test_start_insert_at_end() {
         let mut s = state(&["a"], &[]);
-        s.todos_idx = 0;
+        s.todos.set_idx(0);
         s.start_insert(KeyCode::Down);
-        assert_eq!(titles(&s.todos), ["a", ""]);
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(titles(s.todos.items()), ["a", ""]);
+        assert_eq!(s.todos.idx(), 1);
     }
 
     #[test]
@@ -801,7 +832,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.mode = Mode::Insert(InsertMode::New);
         s.insert_action(InsertAction::Cancel);
-        assert_eq!(titles(&s.todos), ["b"]);
+        assert_eq!(titles(s.todos.items()), ["b"]);
         assert!(matches!(s.mode, Mode::Normal));
     }
 
@@ -810,11 +841,11 @@ mod tests {
         let mut s = state(&["original"], &[]);
         s.mode = Mode::Insert(InsertMode::Edit("original".into()));
         // Simulate typing in insert mode
-        s.todos[0].title_mut().push_str("+edited");
-        assert_eq!(titles(&s.todos), ["original+edited"]);
+        s.todos.items_mut()[0].title_mut().push_str("+edited");
+        assert_eq!(titles(s.todos.items()), ["original+edited"]);
         // Cancel should restore
         s.insert_action(InsertAction::Cancel);
-        assert_eq!(titles(&s.todos), ["original"]);
+        assert_eq!(titles(s.todos.items()), ["original"]);
         assert!(matches!(s.mode, Mode::Normal));
     }
 
@@ -825,7 +856,7 @@ mod tests {
         s.insert_action(InsertAction::Char('l'));
         s.insert_action(InsertAction::Char('l'));
         s.insert_action(InsertAction::Char('o'));
-        assert_eq!(titles(&s.todos), ["hello"]);
+        assert_eq!(titles(s.todos.items()), ["hello"]);
     }
 
     #[test]
@@ -833,7 +864,7 @@ mod tests {
         let mut s = state(&["hello"], &[]);
         s.mode = Mode::Insert(InsertMode::New);
         s.insert_action(InsertAction::DeleteChar);
-        assert_eq!(titles(&s.todos), ["hell"]);
+        assert_eq!(titles(s.todos.items()), ["hell"]);
     }
 
     #[test]
@@ -911,7 +942,7 @@ mod tests {
     #[test]
     fn test_get_current_buffer_out_of_bounds() {
         let mut s = state(&[], &[]);
-        s.todos_idx = 0;
+        s.todos.set_idx(0);
         assert!(s.get_current_buffer().is_none());
     }
 
@@ -919,14 +950,14 @@ mod tests {
     fn test_goto_list_pos_sets_index() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.goto_list_pos(2);
-        assert_eq!(s.todos_idx, 2);
+        assert_eq!(s.todos.idx(), 2);
     }
 
     #[test]
     fn test_goto_end_sets_max() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.goto_list_pos(usize::MAX);
-        assert_eq!(s.todos_idx, usize::MAX);
+        assert_eq!(s.todos.idx(), usize::MAX);
     }
 
     #[test]
@@ -934,39 +965,39 @@ mod tests {
         let mut s = state(&[], &["x", "y", "z"]);
         s.curr_tab = Tab::Dones;
         s.goto_list_pos(1);
-        assert_eq!(s.dones_idx, 1);
+        assert_eq!(s.dones.idx(), 1);
     }
 
     #[test]
     fn test_clamp_indexes_brings_out_of_bounds_down() {
         let mut s = state(&["a", "b"], &[]);
-        s.todos_idx = 5;
+        s.todos.set_idx(5);
         s.clamp_indexes();
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(s.todos.idx(), 1);
     }
 
     #[test]
     fn test_clamp_indexes_empty_list_sets_zero() {
         let mut s = state(&[], &[]);
-        s.todos_idx = 0;
+        s.todos.set_idx(0);
         s.clamp_indexes();
-        assert_eq!(s.todos_idx, 0);
+        assert_eq!(s.todos.idx(), 0);
     }
 
     #[test]
     fn test_clamp_indexes_dones() {
         let mut s = state(&[], &["x"]);
         s.curr_tab = Tab::Dones;
-        s.dones_idx = 10;
+        s.dones.set_idx(10);
         s.clamp_indexes();
-        assert_eq!(s.dones_idx, 0);
+        assert_eq!(s.dones.idx(), 0);
     }
 
     #[test]
     fn test_clamp_indexes_valid_index_unchanged() {
         let mut s = state(&["a", "b", "c"], &[]);
-        s.todos_idx = 1;
+        s.todos.set_idx(1);
         s.clamp_indexes();
-        assert_eq!(s.todos_idx, 1);
+        assert_eq!(s.todos.idx(), 1);
     }
 }
