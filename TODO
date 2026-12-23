@@ -1,6 +1,8 @@
 TODO: Implement scrolling
 TODO: Implement sub-todos (completes outer when all subs are complete)
 TODO: Organize code under impl App
+TODO: Make cancel action save to history instead of simply discarding
+TODO: Add cursor to text while inserting/editing
 DONE: Implement insert logic
 DONE: Implement item move
 DONE: Fix save logic (only saves if there is any item in the vectors)
