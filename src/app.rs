@@ -1000,4 +1000,86 @@ mod tests {
         s.clamp_indexes();
         assert_eq!(s.todos.idx(), 1);
     }
+
+    fn todo_file(dir: &Path, contents: &str) -> PathBuf {
+        let path = dir.join("TODO");
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn assert_load_save(
+        contents: &str,
+        expected_todos: &[&str],
+        expected_dones: &[&str],
+        expected_saved: &str,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = todo_file(dir.path(), contents);
+        let app = App::new(&path).unwrap();
+        assert_eq!(titles(app.curr_state.todos.items()), expected_todos);
+        assert_eq!(titles(app.curr_state.dones.items()), expected_dones);
+        assert!(app.curr_state.todos.items().iter().all(|item| !item.done()));
+        assert!(app.curr_state.dones.items().iter().all(Item::done));
+        app.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_saved);
+    }
+
+    #[test]
+    fn test_flat_save_is_byte_identical_for_canonical_order() {
+        let contents = "TODO: first\nTODO: second\nDONE: third\nDONE: fourth\n";
+        assert_load_save(
+            contents,
+            &["first", "second"],
+            &["third", "fourth"],
+            contents,
+        );
+    }
+
+    #[test]
+    fn test_flat_load_accepts_mixed_order_and_save_groups() {
+        assert_load_save(
+            "DONE: a\nTODO: b\nDONE: c\n",
+            &["b"],
+            &["a", "c"],
+            "TODO: b\nDONE: a\nDONE: c\n",
+        );
+    }
+
+    #[test]
+    fn test_flat_save_empty_title() {
+        assert_load_save("TODO: \nDONE: \n", &[""], &[""], "TODO: \nDONE: \n");
+    }
+
+    #[test]
+    fn test_flat_save_empty_file() {
+        assert_load_save("", &[], &[], "");
+    }
+
+    #[test]
+    fn test_flat_load_starts_with_zero_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = todo_file(dir.path(), "TODO: a\nTODO: b\nDONE: x\n");
+        let s = App::new(&path).unwrap().curr_state;
+        assert_eq!(s.todos.idx(), 0);
+        assert_eq!(s.dones.idx(), 0);
+    }
+
+    #[test]
+    fn test_flat_load_missing_file_does_not_create_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TODO");
+        let app = App::new(&path).unwrap();
+        app.save().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn test_flat_load_malformed_line_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = todo_file(dir.path(), "TODO: ok\nnot a todo line\n");
+        let Err(err) = App::new(&path) else {
+            panic!("expected malformed line error");
+        };
+        assert!(err.to_string().contains("Malformed line"));
+    }
 }
