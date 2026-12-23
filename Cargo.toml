@@ -1,5 +1,5 @@
 [package]
-name = "tick"
+name = "tickme"
 version = "1.15.0"
 edition = "2024"
 description = "A simple Todo App written in Rust inspired by tsoding/todo-rs"
@@ -8,6 +8,9 @@ repository = "https://github.com/RodrigoAroeira/tick"
 readme = "README.md"
 license = "GPL-3.0-only"
 
+[[bin]]
+name = "tick"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.99"
