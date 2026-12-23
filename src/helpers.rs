@@ -8,8 +8,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::globals;
 use crate::item::Item;
+use crate::list::List;
 
-pub fn get_todos_dones<P>(path: P) -> Result<(Vec<Item>, Vec<Item>)>
+pub fn get_todos_dones<P>(path: P) -> Result<(List, List)>
 where
     P: AsRef<Path>,
 {
@@ -25,14 +26,14 @@ where
     };
 
     let reader = io::BufReader::new(file);
-    let mut todos = Vec::new();
-    let mut dones = Vec::new();
+    let mut todos = List::default();
+    let mut dones = List::default();
 
     for line in reader.lines().map_while(Result::ok) {
         if let Some(s) = line.strip_prefix(globals::TODO_PREFIX) {
-            todos.push(Item::new(s.to_string()));
+            todos.items_mut().push(Item::new(s.to_string(), false));
         } else if let Some(s) = line.strip_prefix(globals::DONE_PREFIX) {
-            dones.push(Item::new(s.to_string()));
+            dones.items_mut().push(Item::new(s.to_string(), true));
         } else {
             anyhow::bail!("Malformed line: {:?}", line);
         }

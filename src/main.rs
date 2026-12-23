@@ -8,6 +8,7 @@ mod cli;
 mod globals;
 mod helpers;
 mod item;
+mod list;
 mod render;
 mod tab;
 
