@@ -11,7 +11,11 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   tag:
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.check.outputs.tag }}
