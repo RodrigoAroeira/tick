@@ -7,6 +7,7 @@ mod app;
 mod cli;
 mod globals;
 mod helpers;
+mod item;
 mod render;
 mod tab;
 

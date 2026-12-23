@@ -7,8 +7,9 @@ use anyhow::Result;
 use unicode_width::UnicodeWidthChar;
 
 use crate::globals;
+use crate::item::Item;
 
-pub fn get_todos_dones<P>(path: P) -> Result<(Vec<String>, Vec<String>)>
+pub fn get_todos_dones<P>(path: P) -> Result<(Vec<Item>, Vec<Item>)>
 where
     P: AsRef<Path>,
 {
@@ -29,9 +30,9 @@ where
 
     for line in reader.lines().map_while(Result::ok) {
         if let Some(s) = line.strip_prefix(globals::TODO_PREFIX) {
-            todos.push(s.to_string());
+            todos.push(Item::new(s.to_string()));
         } else if let Some(s) = line.strip_prefix(globals::DONE_PREFIX) {
-            dones.push(s.to_string());
+            dones.push(Item::new(s.to_string()));
         } else {
             anyhow::bail!("Malformed line: {:?}", line);
         }

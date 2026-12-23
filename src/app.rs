@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::action::{Action, InsertAction, TabAction};
 use crate::globals;
 use crate::helpers;
+use crate::item::Item;
 use crate::render::Renderer;
 use crate::tab::Tab;
 
@@ -30,8 +31,8 @@ pub(crate) enum Mode {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub todos: Vec<String>,
-    pub dones: Vec<String>,
+    pub todos: Vec<Item>,
+    pub dones: Vec<Item>,
     pub todos_idx: usize,
     pub dones_idx: usize,
     pub curr_tab: Tab,
@@ -132,13 +133,13 @@ impl AppState {
             _ => unreachable!(),
         }
         .clamp(0, list.len());
-        list.insert(insert_idx, String::new());
+        list.insert(insert_idx, Item::default());
         *idx = insert_idx;
     }
 
     fn start_edit(&mut self) {
-        if let Some(snap) = self.get_current_buffer().cloned() {
-            self.mode = Mode::Insert(InsertMode::Edit(snap));
+        if let Some(snap) = self.get_current_buffer() {
+            self.mode = Mode::Insert(InsertMode::Edit(snap.to_string()));
         }
     }
 
@@ -151,13 +152,13 @@ impl AppState {
             InsertAction::Enter => self.mode = Mode::Normal,
             InsertAction::Cancel => {
                 match mem::replace(&mut self.mode, Mode::Normal) {
-                    Mode::Insert(InsertMode::Edit(snap)) => *buf = snap,
+                    Mode::Insert(InsertMode::Edit(snap)) => buf.set_title(snap),
                     Mode::Insert(InsertMode::New) => self.delete(),
                     _ => unreachable!(),
                 };
             }
-            InsertAction::Char(c) => buf.push(c),
-            InsertAction::DeleteChar => _ = buf.pop(),
+            InsertAction::Char(c) => buf.title_mut().push(c),
+            InsertAction::DeleteChar => _ = buf.title_mut().pop(),
         }
     }
 
@@ -176,11 +177,12 @@ impl AppState {
         self.show_number = !self.show_number;
     }
 
-    fn get_current_buffer(&self) -> Option<&String> {
+    fn get_current_buffer(&self) -> Option<&str> {
         match self.curr_tab {
             Tab::Todos => self.todos.get(self.todos_idx),
             Tab::Dones => self.dones.get(self.dones_idx),
         }
+        .map(Item::title)
     }
 
     fn goto_list_pos(&mut self, pos: usize) {
@@ -404,7 +406,7 @@ impl App {
         let last_row = rows - 1;
 
         let draw_items = |r: &mut Renderer,
-                          items: &[String],
+                          items: &[Item],
                           line_begin: &str,
                           is_active_tab: bool,
                           selected_idx: usize,
@@ -426,7 +428,7 @@ impl App {
                     String::from(line_begin)
                 };
 
-                let full_line = format!("{} {}", line_label, item);
+                let full_line = format!("{} {}", line_label, item.title());
                 let offset = line_begin.width() + 1;
                 let (first_line, rest_lines) = helpers::split_to_fit(&full_line, max_width, offset);
 
@@ -547,9 +549,9 @@ impl App {
         }
         let tmp_path = self.file_path.with_extension("tmp");
         let mut tmp_file = File::create(&tmp_path)?;
-        let mut write_to_file = |strs: &[String], str_begin: &str| -> io::Result<()> {
-            for s in strs {
-                writeln!(tmp_file, "{}{}", str_begin, s)?;
+        let mut write_to_file = |tags: &[Item], str_begin: &str| -> io::Result<()> {
+            for tag in tags {
+                writeln!(tmp_file, "{}{}", str_begin, tag.title())?;
             }
             Ok(())
         };
@@ -589,8 +591,8 @@ mod tests {
 
     fn state(todos: &[&str], dones: &[&str]) -> AppState {
         AppState {
-            todos: todos.iter().map(|s| s.to_string()).collect(),
-            dones: dones.iter().map(|s| s.to_string()).collect(),
+            todos: todos.iter().map(|s| Item::new(s.to_string())).collect(),
+            dones: dones.iter().map(|s| Item::new(s.to_string())).collect(),
             todos_idx: 0,
             dones_idx: 0,
             curr_tab: Tab::Todos,
@@ -599,12 +601,16 @@ mod tests {
         }
     }
 
+    fn titles(tags: &[Item]) -> Vec<&str> {
+        tags.iter().map(Item::title).collect()
+    }
+
     #[test]
     fn test_enter_press_moves_todo_to_done() {
         let mut s = state(&["task1", "task2"], &[]);
         s.enter_press();
-        assert_eq!(s.todos, vec!["task2"]);
-        assert_eq!(s.dones, vec!["task1"]);
+        assert_eq!(titles(&s.todos), ["task2"]);
+        assert_eq!(titles(&s.dones), ["task1"]);
     }
 
     #[test]
@@ -612,8 +618,8 @@ mod tests {
         let mut s = state(&[], &["done1", "done2"]);
         s.curr_tab = Tab::Dones;
         s.enter_press();
-        assert_eq!(s.dones, vec!["done2"]);
-        assert_eq!(s.todos, vec!["done1"]);
+        assert_eq!(titles(&s.dones), ["done2"]);
+        assert_eq!(titles(&s.todos), ["done1"]);
     }
 
     #[test]
@@ -621,7 +627,7 @@ mod tests {
         let mut s = state(&[], &["done1"]);
         s.enter_press();
         assert!(s.todos.is_empty());
-        assert_eq!(s.dones, vec!["done1"]);
+        assert_eq!(titles(&s.dones), ["done1"]);
     }
 
     #[test]
@@ -630,7 +636,7 @@ mod tests {
         s.curr_tab = Tab::Dones;
         s.enter_press();
         assert!(s.dones.is_empty());
-        assert_eq!(s.todos, vec!["task1"]);
+        assert_eq!(titles(&s.todos), ["task1"]);
     }
 
     #[test]
@@ -688,7 +694,7 @@ mod tests {
     fn test_delete_removes_from_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.delete();
-        assert_eq!(s.todos, vec!["b", "c"]);
+        assert_eq!(titles(&s.todos), ["b", "c"]);
     }
 
     #[test]
@@ -696,7 +702,7 @@ mod tests {
         let mut s = state(&[], &["x", "y"]);
         s.curr_tab = Tab::Dones;
         s.delete();
-        assert_eq!(s.dones, vec!["y"]);
+        assert_eq!(titles(&s.dones), ["y"]);
     }
 
     #[test]
@@ -711,14 +717,14 @@ mod tests {
         let mut s = state(&["a", "b", "c"], &[]);
         s.todos_idx = 1;
         s.delete();
-        assert_eq!(s.todos, vec!["a", "c"]);
+        assert_eq!(titles(&s.todos), ["a", "c"]);
     }
 
     #[test]
     fn test_move_item_down_swaps_in_todos() {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Down);
-        assert_eq!(s.todos, vec!["b", "a"]);
+        assert_eq!(titles(&s.todos), ["b", "a"]);
         assert_eq!(s.todos_idx, 1);
     }
 
@@ -727,7 +733,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.todos_idx = 1;
         s.move_item(KeyCode::Up);
-        assert_eq!(s.todos, vec!["b", "a"]);
+        assert_eq!(titles(&s.todos), ["b", "a"]);
         assert_eq!(s.todos_idx, 0);
     }
 
@@ -736,7 +742,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.todos_idx = 1;
         s.move_item(KeyCode::Down);
-        assert_eq!(s.todos, vec!["a", "b"]);
+        assert_eq!(titles(&s.todos), ["a", "b"]);
         assert_eq!(s.todos_idx, 1);
     }
 
@@ -744,7 +750,7 @@ mod tests {
     fn test_move_item_up_at_top_stays() {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Up);
-        assert_eq!(s.todos, vec!["a", "b"]);
+        assert_eq!(titles(&s.todos), ["a", "b"]);
         assert_eq!(s.todos_idx, 0);
     }
 
@@ -759,7 +765,7 @@ mod tests {
     fn test_start_insert_above_current() {
         let mut s = state(&["b", "c"], &[]);
         s.start_insert(KeyCode::Up);
-        assert_eq!(s.todos, vec!["", "b", "c"]);
+        assert_eq!(titles(&s.todos), ["", "b", "c"]);
         assert_eq!(s.todos_idx, 0);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
@@ -768,7 +774,7 @@ mod tests {
     fn test_start_insert_below_current() {
         let mut s = state(&["a", "c"], &[]);
         s.start_insert(KeyCode::Down);
-        assert_eq!(s.todos, vec!["a", "", "c"]);
+        assert_eq!(titles(&s.todos), ["a", "", "c"]);
         assert_eq!(s.todos_idx, 1);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
@@ -778,7 +784,7 @@ mod tests {
         let mut s = state(&["a"], &[]);
         s.todos_idx = 0;
         s.start_insert(KeyCode::Down);
-        assert_eq!(s.todos, vec!["a", ""]);
+        assert_eq!(titles(&s.todos), ["a", ""]);
         assert_eq!(s.todos_idx, 1);
     }
 
@@ -795,7 +801,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.mode = Mode::Insert(InsertMode::New);
         s.insert_action(InsertAction::Cancel);
-        assert_eq!(s.todos, vec!["b"]);
+        assert_eq!(titles(&s.todos), ["b"]);
         assert!(matches!(s.mode, Mode::Normal));
     }
 
@@ -804,12 +810,11 @@ mod tests {
         let mut s = state(&["original"], &[]);
         s.mode = Mode::Insert(InsertMode::Edit("original".into()));
         // Simulate typing in insert mode
-        let buf = s.todos.get_mut(0).unwrap();
-        buf.push_str("+edited");
-        assert_eq!(s.todos[0], "original+edited");
+        s.todos[0].title_mut().push_str("+edited");
+        assert_eq!(titles(&s.todos), ["original+edited"]);
         // Cancel should restore
         s.insert_action(InsertAction::Cancel);
-        assert_eq!(s.todos[0], "original");
+        assert_eq!(titles(&s.todos), ["original"]);
         assert!(matches!(s.mode, Mode::Normal));
     }
 
@@ -820,7 +825,7 @@ mod tests {
         s.insert_action(InsertAction::Char('l'));
         s.insert_action(InsertAction::Char('l'));
         s.insert_action(InsertAction::Char('o'));
-        assert_eq!(s.todos[0], "hello");
+        assert_eq!(titles(&s.todos), ["hello"]);
     }
 
     #[test]
@@ -828,7 +833,7 @@ mod tests {
         let mut s = state(&["hello"], &[]);
         s.mode = Mode::Insert(InsertMode::New);
         s.insert_action(InsertAction::DeleteChar);
-        assert_eq!(s.todos[0], "hell");
+        assert_eq!(titles(&s.todos), ["hell"]);
     }
 
     #[test]
@@ -900,7 +905,7 @@ mod tests {
     #[test]
     fn test_get_current_buffer_returns_selected_item() {
         let s = state(&["first", "second"], &[]);
-        assert_eq!(s.get_current_buffer().map(String::as_str), Some("first"));
+        assert_eq!(s.get_current_buffer(), Some("first"));
     }
 
     #[test]
