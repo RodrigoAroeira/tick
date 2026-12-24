@@ -556,14 +556,29 @@ impl App {
         }
         let tmp_path = self.file_path.with_extension("tmp");
         let mut tmp_file = File::create(&tmp_path)?;
-        let mut write_to_file = |tags: &[Item], str_begin: &str| -> io::Result<()> {
-            for tag in tags {
-                writeln!(tmp_file, "{}{}", str_begin, tag.title())?;
+        fn write_item(file: &mut File, item: &Item, prefix: &str, depth: usize) -> io::Result<()> {
+            let indent: String = std::iter::repeat_n(globals::INDENT_INDICATOR, depth).collect();
+            writeln!(file, "{indent}{prefix}{}", item.title())?;
+            for child in item.children().items() {
+                let child_prefix = if child.done() {
+                    globals::DONE_PREFIX
+                } else {
+                    globals::TODO_PREFIX
+                };
+                write_item(file, child, child_prefix, depth + 1)?;
             }
+
             Ok(())
-        };
-        write_to_file(self.curr_state.todos.items(), globals::TODO_PREFIX)?;
-        write_to_file(self.curr_state.dones.items(), globals::DONE_PREFIX)?;
+        }
+
+        for root in self.curr_state.todos.items() {
+            write_item(&mut tmp_file, root, globals::TODO_PREFIX, 0)?;
+        }
+
+        for root in self.curr_state.dones.items() {
+            write_item(&mut tmp_file, root, globals::DONE_PREFIX, 0)?;
+        }
+
         tmp_file.flush()?;
         std::fs::rename(tmp_path, path)?;
         Ok(())
@@ -600,11 +615,11 @@ mod tests {
         AppState {
             todos: todos
                 .iter()
-                .map(|s| Item::new(s.to_string(), false))
+                .map(|s| Item::new(s.to_string(), List::default(), false))
                 .collect(),
             dones: dones
                 .iter()
-                .map(|s| Item::new(s.to_string(), true))
+                .map(|s| Item::new(s.to_string(), List::default(), true))
                 .collect(),
             curr_tab: Tab::Todos,
             show_number: false,
@@ -1081,5 +1096,173 @@ mod tests {
             panic!("expected malformed line error");
         };
         assert!(err.to_string().contains("Malformed line"));
+    }
+
+    fn todo(title: &str, children: Vec<Item>) -> Item {
+        Item::new(title.into(), List::new(children), false)
+    }
+
+    fn done(title: &str, children: Vec<Item>) -> Item {
+        Item::new(title.into(), List::new(children), true)
+    }
+
+    fn assert_list_eq(actual: &List, expected: &List) {
+        assert_eq!(actual.idx(), expected.idx());
+        assert_eq!(actual.items().len(), expected.items().len());
+        for (actual, expected) in actual.items().iter().zip(expected.items()) {
+            assert_eq!(actual.title(), expected.title());
+            assert_eq!(actual.done(), expected.done());
+            assert_list_eq(actual.children(), expected.children());
+        }
+    }
+
+    fn assert_nested_load_save(
+        contents: &str,
+        expected_todos: Vec<Item>,
+        expected_dones: Vec<Item>,
+        expected_saved: &str,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = todo_file(dir.path(), contents);
+        let app = App::new(&path).unwrap();
+        assert_list_eq(&app.curr_state.todos, &List::new(expected_todos));
+        assert_list_eq(&app.curr_state.dones, &List::new(expected_dones));
+        app.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_saved);
+    }
+
+    #[test]
+    fn test_nested_spec_valid_example_normalizes_indentation() {
+        let contents = "\
+TODO: FOO
+>TODO: BAR
+>>>DONE: BAZ
+>>>>>>DONE: BATZ
+>TODO: BAT
+TODO: ----
+DONE: HEY
+";
+        let expected_saved = "\
+TODO: FOO
+>TODO: BAR
+>>DONE: BAZ
+>>>DONE: BATZ
+>TODO: BAT
+TODO: ----
+DONE: HEY
+";
+        let expected_todos = vec![
+            todo(
+                "FOO",
+                vec![
+                    todo("BAR", vec![done("BAZ", vec![done("BATZ", vec![])])]),
+                    todo("BAT", vec![]),
+                ],
+            ),
+            todo("----", vec![]),
+        ];
+        let expected_dones = vec![done("HEY", vec![])];
+
+        assert_nested_load_save(
+            contents,
+            expected_todos.clone(),
+            expected_dones.clone(),
+            expected_saved,
+        );
+        // Canonical output reloads to the same tree and saves identically.
+        assert_nested_load_save(
+            expected_saved,
+            expected_todos,
+            expected_dones,
+            expected_saved,
+        );
+    }
+
+    #[test]
+    fn test_nested_spec_invalid_example_errors() {
+        let contents = "\
+TODO: FOO
+>TODO: BAR
+>>>DONE: BAZ
+>>DONE: BAT
+TODO: ----
+DONE: ----
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = todo_file(dir.path(), contents);
+        let Err(err) = App::new(&path) else {
+            panic!("expected malformed line error");
+        };
+        assert!(err.to_string().contains("Malformed line"));
+    }
+
+    #[test]
+    fn test_nested_done_child_under_todo_parent() {
+        let contents = "\
+TODO: parent
+>DONE: sub done
+>TODO: sub todo
+";
+        assert_nested_load_save(
+            contents,
+            vec![todo(
+                "parent",
+                vec![done("sub done", vec![]), todo("sub todo", vec![])],
+            )],
+            vec![],
+            contents,
+        );
+    }
+
+    #[test]
+    fn test_nested_children_under_done_root() {
+        let contents = "\
+DONE: root
+>TODO: sub
+>>DONE: leaf
+";
+        assert_nested_load_save(
+            contents,
+            vec![],
+            vec![done("root", vec![todo("sub", vec![done("leaf", vec![])])])],
+            contents,
+        );
+    }
+
+    #[test]
+    fn test_nested_mixed_root_order_groups_on_save() {
+        let expected_saved = "\
+TODO: B
+>TODO: b1
+DONE: A
+>TODO: a1
+";
+        assert_nested_load_save(
+            "DONE: A\n>TODO: a1\nTODO: B\n>TODO: b1\n",
+            vec![todo("B", vec![todo("b1", vec![])])],
+            vec![done("A", vec![todo("a1", vec![])])],
+            expected_saved,
+        );
+    }
+
+    #[test]
+    fn test_nested_malformed_lines_error() {
+        for contents in [
+            ">TODO: orphan\n",
+            "TODO: foo\n >TODO: space\n",
+            "TODO: foo\n>\tTODO: tab\n",
+            "TODO: foo\n>NOTATODO: bad\n",
+            "TODO: foo\n>TODO: a\n>>>TODO: b\n>>TODO: c\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = todo_file(dir.path(), contents);
+            let Err(err) = App::new(&path) else {
+                panic!("expected malformed line error for {contents:?}");
+            };
+            assert!(
+                err.to_string().contains("Malformed line"),
+                "unexpected error for {contents:?}: {err}"
+            );
+        }
     }
 }

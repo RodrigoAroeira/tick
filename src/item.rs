@@ -1,12 +1,19 @@
+use crate::list::List;
+
 #[derive(Clone, Debug, Default)]
 pub struct Item {
     title: String,
+    children: List,
     done: bool,
 }
 
 impl Item {
-    pub fn new(title: String, done: bool) -> Self {
-        Self { title, done }
+    pub fn new(title: String, children: List, done: bool) -> Self {
+        Self {
+            title,
+            children,
+            done,
+        }
     }
 
     pub fn set_title(&mut self, title: String) {
@@ -17,12 +24,18 @@ impl Item {
         &self.title
     }
 
+    pub fn children(&self) -> &List {
+        &self.children
+    }
+
+    pub fn children_mut(&mut self) -> &mut List {
+        &mut self.children
+    }
+
     pub fn title_mut(&mut self) -> &mut String {
         &mut self.title
     }
 
-    // TODO: Remove this test-only code
-    #[cfg(test)]
     pub fn done(&self) -> bool {
         self.done
     }
