@@ -2,12 +2,19 @@ name: Test
 
 on:
   workflow_call:
+    inputs:
+      refs:
+        description: JSON array of commit SHAs to test (defaults to the triggering commit)
+        type: string
+        default: "[]"
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -16,4 +23,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run tests
-        run: cargo test --locked
+        env:
+          REFS: ${{ inputs.refs }}
+        run: |
+          mapfile -t refs < <(jq -r '.[]' <<< "$REFS")
+          if [ ${#refs[@]} -eq 0 ]; then
+            refs=("${{ github.sha }}")
+          fi
+          for ref in "${refs[@]}"; do
+            echo "Testing $ref"
+            git checkout --detach "$ref"
+            cargo test --locked
+          done
