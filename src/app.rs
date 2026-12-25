@@ -93,9 +93,9 @@ impl AppState {
     /// Mutable variant of `nth`, syncing `List::idx` along the descent so
     /// every level knows its selected sibling index.
     fn nth_mut<'a>(list: &'a mut List, n: &mut usize) -> Option<&'a mut Item> {
-        for idx in 0..list.items().len() {
-            list.set_idx(idx);
-            let item = &mut list.items_mut()[idx];
+        let (items, sel_idx) = list.items_and_idx_mut();
+        for (idx, item) in items.iter_mut().enumerate() {
+            *sel_idx = idx;
             if *n == 0 {
                 return Some(item);
             }

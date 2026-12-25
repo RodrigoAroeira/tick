@@ -30,6 +30,10 @@ impl List {
     pub fn clamp_idx(&mut self) {
         self.idx = self.idx.clamp(0, self.items.len().saturating_sub(1));
     }
+
+    pub fn items_and_idx_mut(&mut self) -> (&mut Vec<Item>, &mut usize) {
+        (&mut self.items, &mut self.idx)
+    }
 }
 
 impl FromIterator<Item> for List {
