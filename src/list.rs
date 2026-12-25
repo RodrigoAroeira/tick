@@ -23,20 +23,8 @@ impl List {
         self.idx
     }
 
-    pub fn move_cursor_by(&mut self, delta: isize) {
-        self.idx = self.idx.saturating_add_signed(delta);
-    }
-
     pub fn set_idx(&mut self, idx: usize) {
         self.idx = idx;
-    }
-
-    pub fn selected(&self) -> Option<&Item> {
-        self.items.get(self.idx)
-    }
-
-    pub fn selected_mut(&mut self) -> Option<&mut Item> {
-        self.items.get_mut(self.idx)
     }
 
     pub fn clamp_idx(&mut self) {
