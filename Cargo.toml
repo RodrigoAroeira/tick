@@ -1,6 +1,6 @@
 [package]
 name = "tickme"
-version = "1.15.0"
+version = "1.16.0"
 edition = "2024"
 description = "A simple Todo App written in Rust inspired by tsoding/todo-rs"
 exclude = ["TODO"]
