@@ -847,6 +847,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
     use super::*;
 
     fn state(todos: &[&str], dones: &[&str]) -> AppState {
@@ -2119,7 +2121,6 @@ DONE: A
 
     #[test]
     fn test_indent_dedent_keybinds() {
-        use crossterm::event::{KeyCode, KeyModifiers};
         assert!(matches!(
             Action::try_from(crossterm::event::KeyEvent::new(
                 KeyCode::Char('>'),
