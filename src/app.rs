@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use crossterm::event::{self, Event, KeyCode};
+use crossterm::event::{self, Event};
 
 use crate::globals;
 use crate::helpers;
@@ -15,7 +15,7 @@ use crate::item::Item;
 use crate::render::{DrawListCtx, Renderer};
 use crate::tab::Tab;
 use crate::{
-    action::{Action, InsertAction, TabAction},
+    action::{Action, Direction, InsertAction, TabAction},
     list::List,
 };
 
@@ -311,11 +311,10 @@ impl AppState {
         }
     }
 
-    fn cursor_move(&mut self, direction: KeyCode) {
+    fn cursor_move(&mut self, direction: Direction) {
         let delta = match direction {
-            KeyCode::Up => -1,
-            KeyCode::Down => 1,
-            _ => unreachable!(),
+            Direction::Up => -1,
+            Direction::Down => 1,
         };
         let list = self.active_list_mut();
         let cursor = list.idx().saturating_add_signed(delta);
@@ -335,7 +334,7 @@ impl AppState {
         let _ = siblings.items_mut().try_remove(idx);
     }
 
-    fn move_item(&mut self, direction: KeyCode) {
+    fn move_item(&mut self, direction: Direction) {
         let Some(path) = self.selected_path() else {
             return;
         };
@@ -346,19 +345,18 @@ impl AppState {
             return;
         };
         let (new_idx, shift, down) = match direction {
-            KeyCode::Down => {
+            Direction::Down => {
                 let Some(next) = siblings.items().get(idx + 1) else {
                     return;
                 };
                 (idx + 1, Self::subtree_size(next), true)
             }
-            KeyCode::Up => {
+            Direction::Up => {
                 let Some(prev) = idx.checked_sub(1).and_then(|i| siblings.items().get(i)) else {
                     return;
                 };
                 (idx - 1, Self::subtree_size(prev), false)
             }
-            _ => unreachable!(),
         };
         siblings.items_mut().swap(idx, new_idx);
         let list = self.active_list_mut();
@@ -370,7 +368,7 @@ impl AppState {
         list.set_idx(row);
     }
 
-    fn start_insert(&mut self, direction: KeyCode) {
+    fn start_insert(&mut self, direction: Direction) {
         self.mode = Mode::Insert(InsertMode::New);
         let Some(path) = self.selected_path() else {
             let done = matches!(self.curr_tab, Tab::Dones);
@@ -391,9 +389,8 @@ impl AppState {
             return;
         };
         let (insert_idx, shift) = match direction {
-            KeyCode::Up => (idx, 0),
-            KeyCode::Down => (idx + 1, Self::subtree_size(selected)),
-            _ => unreachable!(),
+            Direction::Up => (idx, 0),
+            Direction::Down => (idx + 1, Self::subtree_size(selected)),
         };
         let done = selected.done();
         let mut item = Item::default();
@@ -601,57 +598,41 @@ impl App {
     fn help_lines(cols: usize) -> Vec<String> {
         let sep = "=".repeat(cols);
         let mut lines = vec![sep.clone(), "HELP".into(), sep.clone(), String::new()];
-        let sections: &[(&str, &[(&str, &str)])] = &[
-            (
-                "ACTIONS",
-                &[
-                    ("f1", "Show this screen"),
-                    ("f", "Toggle fullscreen"),
-                    ("i / o", "Insert item above / below"),
-                    ("e", "Edit item under cursor"),
-                    ("J / K", "Move item under cursor down / up"),
-                    ("> / <", "Indent / dedent item"),
-                    ("u", "Undo"),
-                    ("Ctrl+r", "Redo"),
-                    ("s", "Save"),
-                    ("q", "Save and quit"),
-                    ("Q", "Quit without saving"),
-                    ("z", "Toggle fold"),
-                ],
-            ),
-            (
-                "MOVEMENT",
-                &[
-                    ("j / k", "Move cursor down / up"),
-                    ("g / G", "Jump to beginning / end"),
-                    ("Tab", "Toggle Tab"),
-                    ("<- / ->", "Change to todo/done tab"),
-                ],
-            ),
-            (
-                "INSERT / EDIT MODE",
-                &[
-                    ("(type normally)", "Edit text"),
-                    ("Enter", "Save changes"),
-                    ("Esc", "Cancel"),
-                ],
-            ),
-            ("LEAVING HELP", &[("q / Q", "Quit help screen")]),
-        ];
-        let max_key_len = sections
+        let entries: Vec<(&str, String, &str)> = Action::help_entries()
+            .into_iter()
+            .chain(
+                InsertAction::help_entries()
+                    .into_iter()
+                    .map(|(keys, description)| ("INSERT / EDIT MODE", keys.into(), description)),
+            )
+            .collect();
+        let max_key_len = entries
             .iter()
-            .flat_map(|(_, lines)| lines.iter().map(|(k, _)| k.len()))
+            .map(|(_, keys, _)| keys.len())
             .max()
             .unwrap_or(0);
 
-        for (title, rows) in sections.iter() {
-            lines.push((*title).into());
-            for (key, desc) in rows.iter() {
-                let padded = format!("{:width$}", key, width = max_key_len);
-                lines.push(format!("  {}  - {}", padded, desc));
+        let section_order = ["ACTIONS", "MOVEMENT", "INSERT / EDIT MODE", "LEAVING HELP"];
+        let mut wrote_section = false;
+        for title in section_order {
+            let rows: Vec<_> = entries
+                .iter()
+                .filter(|(section, _, _)| *section == title)
+                .collect();
+            if rows.is_empty() {
+                continue;
             }
-            lines.push(String::new());
+            if wrote_section {
+                lines.push(String::new());
+            }
+            wrote_section = true;
+            lines.push(title.into());
+            for (_, keys, description) in rows {
+                let padded = format!("{:width$}", keys, width = max_key_len);
+                lines.push(format!("  {}  - {}", padded, description));
+            }
         }
+        lines.push(String::new());
         lines.push(sep);
         lines
     }
@@ -894,7 +875,7 @@ mod tests {
         s.clamp_indexes();
     }
 
-    fn move_cursor(s: &mut AppState, direction: KeyCode) {
+    fn move_cursor(s: &mut AppState, direction: Direction) {
         s.cursor_move(direction);
         s.clamp_indexes();
     }
@@ -932,7 +913,7 @@ mod tests {
     fn test_start_insert_in_dones_sets_done_status() {
         let mut s = state(&[], &["done1"]);
         s.curr_tab = Tab::Dones;
-        s.start_insert(KeyCode::Down);
+        s.start_insert(Direction::Down);
         assert!(s.dones.items().iter().all(Item::done));
     }
 
@@ -975,9 +956,9 @@ mod tests {
     #[test]
     fn test_cursor_move_down_in_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.active_list().idx(), 1);
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.active_list().idx(), 2);
     }
 
@@ -985,14 +966,14 @@ mod tests {
     fn test_cursor_move_up_in_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
         set_cursor(&mut s, 2);
-        move_cursor(&mut s, KeyCode::Up);
+        move_cursor(&mut s, Direction::Up);
         assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
     fn test_cursor_move_up_at_zero_stays_zero() {
         let mut s = state(&["a", "b"], &[]);
-        move_cursor(&mut s, KeyCode::Up);
+        move_cursor(&mut s, Direction::Up);
         assert_eq!(s.active_list().idx(), 0);
     }
 
@@ -1000,7 +981,7 @@ mod tests {
     fn test_cursor_move_down_in_dones() {
         let mut s = state(&[], &["x", "y"]);
         s.curr_tab = Tab::Dones;
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.active_list().idx(), 1);
     }
 
@@ -1037,7 +1018,7 @@ mod tests {
     #[test]
     fn test_move_item_down_swaps_in_todos() {
         let mut s = state(&["a", "b"], &[]);
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         assert_eq!(titles(s.todos.items()), ["b", "a"]);
         assert_eq!(s.active_list().idx(), 1);
     }
@@ -1046,7 +1027,7 @@ mod tests {
     fn test_move_item_up_swaps_in_todos() {
         let mut s = state(&["a", "b"], &[]);
         set_cursor(&mut s, 1);
-        s.move_item(KeyCode::Up);
+        s.move_item(Direction::Up);
         assert_eq!(titles(s.todos.items()), ["b", "a"]);
         assert_eq!(s.active_list().idx(), 0);
     }
@@ -1055,7 +1036,7 @@ mod tests {
     fn test_move_item_down_at_bottom_stays() {
         let mut s = state(&["a", "b"], &[]);
         set_cursor(&mut s, 1);
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         assert_eq!(titles(s.todos.items()), ["a", "b"]);
         assert_eq!(s.active_list().idx(), 1);
     }
@@ -1063,7 +1044,7 @@ mod tests {
     #[test]
     fn test_move_item_up_at_top_stays() {
         let mut s = state(&["a", "b"], &[]);
-        s.move_item(KeyCode::Up);
+        s.move_item(Direction::Up);
         assert_eq!(titles(s.todos.items()), ["a", "b"]);
         assert_eq!(s.active_list().idx(), 0);
     }
@@ -1071,14 +1052,14 @@ mod tests {
     #[test]
     fn test_move_item_empty_list() {
         let mut s = state(&[], &[]);
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         assert!(s.todos.items().is_empty());
     }
 
     #[test]
     fn test_start_insert_above_current() {
         let mut s = state(&["b", "c"], &[]);
-        s.start_insert(KeyCode::Up);
+        s.start_insert(Direction::Up);
         assert_eq!(titles(s.todos.items()), ["", "b", "c"]);
         assert_eq!(s.active_list().idx(), 0);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
@@ -1087,7 +1068,7 @@ mod tests {
     #[test]
     fn test_start_insert_below_current() {
         let mut s = state(&["a", "c"], &[]);
-        s.start_insert(KeyCode::Down);
+        s.start_insert(Direction::Down);
         assert_eq!(titles(s.todos.items()), ["a", "", "c"]);
         assert_eq!(s.active_list().idx(), 1);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
@@ -1096,7 +1077,7 @@ mod tests {
     #[test]
     fn test_start_insert_at_end() {
         let mut s = state(&["a"], &[]);
-        s.start_insert(KeyCode::Down);
+        s.start_insert(Direction::Down);
         assert_eq!(titles(s.todos.items()), ["a", ""]);
         assert_eq!(s.active_list().idx(), 1);
     }
@@ -1571,13 +1552,13 @@ DONE: A
             assert_eq!(s.active_list().idx(), row);
             assert_eq!(s.selected().map(Item::title), Some(*title));
             assert_eq!(s.get_current_buffer(), Some(*title));
-            move_cursor(&mut s, KeyCode::Down);
+            move_cursor(&mut s, Direction::Down);
         }
         assert_eq!(s.active_list().idx(), 4);
         for (row, title) in expected.iter().enumerate().rev() {
             assert_eq!(s.active_list().idx(), row);
             assert_eq!(s.selected().map(Item::title), Some(*title));
-            move_cursor(&mut s, KeyCode::Up);
+            move_cursor(&mut s, Direction::Up);
         }
         assert_eq!(s.active_list().idx(), 0);
     }
@@ -1620,13 +1601,13 @@ DONE: A
     #[test]
     fn test_tabs_keep_independent_cursors() {
         let mut s = state(&["a", "b", "c"], &["x", "y"]);
-        move_cursor(&mut s, KeyCode::Down);
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.todos.idx(), 2);
         assert_eq!(s.dones.idx(), 0);
 
         s.switch_tab(TabAction::Toggle);
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.todos.idx(), 2);
         assert_eq!(s.dones.idx(), 1);
         assert_eq!(s.selected().map(Item::title), Some("y"));
@@ -2024,7 +2005,7 @@ DONE: A
         s.todos = nested_tree();
         set_cursor(&mut s, 1);
         assert_eq!(s.selected().map(Item::title), Some("A1"));
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         s.clamp_indexes();
         assert_eq!(s.active_list().idx(), 2);
         assert_eq!(s.selected().map(Item::title), Some("A1"));
@@ -2038,7 +2019,7 @@ DONE: A
                 todo("B", vec![todo("B1", vec![])]),
             ]),
         );
-        s.move_item(KeyCode::Up);
+        s.move_item(Direction::Up);
         s.clamp_indexes();
         assert_eq!(s.active_list().idx(), 1);
         assert_eq!(s.selected().map(Item::title), Some("A1"));
@@ -2057,11 +2038,11 @@ DONE: A
             ],
         )]);
         set_cursor(&mut s, 1);
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         s.clamp_indexes();
         assert_eq!(s.active_list().idx(), 3);
         assert_eq!(s.selected().map(Item::title), Some("A1"));
-        s.move_item(KeyCode::Up);
+        s.move_item(Direction::Up);
         s.clamp_indexes();
         assert_eq!(s.active_list().idx(), 1);
         assert_eq!(s.selected().map(Item::title), Some("A1"));
@@ -2074,11 +2055,11 @@ DONE: A
         let before = s.todos.clone();
         set_cursor(&mut s, 2);
         assert_eq!(s.selected().map(Item::title), Some("A1a"));
-        s.move_item(KeyCode::Up);
+        s.move_item(Direction::Up);
         assert_tree_eq(&s.todos, &before);
         set_cursor(&mut s, 5);
         assert_eq!(s.selected().map(Item::title), Some("B1"));
-        s.move_item(KeyCode::Down);
+        s.move_item(Direction::Down);
         assert_tree_eq(&s.todos, &before);
     }
 
@@ -2089,16 +2070,16 @@ DONE: A
         set_cursor(&mut s, 3);
         assert_eq!(s.selected().map(Item::title), Some("A2"));
 
-        s.start_insert(KeyCode::Up);
+        s.start_insert(Direction::Up);
         assert_eq!(s.active_list().idx(), 3);
         s.insert_action(InsertAction::Char('N'));
         s.insert_action(InsertAction::Enter);
         assert_eq!(s.selected().map(Item::title), Some("N"));
         assert!(!s.selected().unwrap().done());
 
-        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, Direction::Down);
         assert_eq!(s.selected().map(Item::title), Some("A2"));
-        s.start_insert(KeyCode::Down);
+        s.start_insert(Direction::Down);
         assert_eq!(s.active_list().idx(), 5);
         s.insert_action(InsertAction::Char('M'));
         s.insert_action(InsertAction::Enter);
@@ -2128,7 +2109,7 @@ DONE: A
         s.todos = nested_tree();
         set_cursor(&mut s, 2);
         assert_eq!(s.selected().map(Item::title), Some("A1a"));
-        s.start_insert(KeyCode::Down);
+        s.start_insert(Direction::Down);
         s.insert_action(InsertAction::Cancel);
         s.clamp_indexes();
         assert_eq!(s.active_list().idx(), 3);
@@ -2138,7 +2119,7 @@ DONE: A
 
     #[test]
     fn test_indent_dedent_keybinds() {
-        use crossterm::event::KeyModifiers;
+        use crossterm::event::{KeyCode, KeyModifiers};
         assert!(matches!(
             Action::try_from(crossterm::event::KeyEvent::new(
                 KeyCode::Char('>'),
