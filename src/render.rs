@@ -87,10 +87,18 @@ impl Renderer {
             let line_label = if ctx.show_number {
                 let num_width = items.len().to_string().len();
                 format!("{:>width$}.", idx + 1, width = num_width)
-            } else if item.done() {
-                String::from(globals::DONE_INDICATOR)
             } else {
-                String::from(globals::TODO_INDICATOR)
+                let glyph = if item.children().items().is_empty() || !item.children().folded() {
+                    "-"
+                } else {
+                    "+"
+                };
+                let indicator = if item.done() {
+                    globals::DONE_INDICATOR
+                } else {
+                    globals::TODO_INDICATOR
+                };
+                format!("{glyph} {indicator}")
             };
 
             let full_line = format!("{} {}", line_label, item.title());
@@ -117,7 +125,9 @@ impl Renderer {
             }
 
             ctx.row += 1;
-            self.draw_items(item.children().items(), depth + 1, ctx)?;
+            if !item.children().folded() {
+                self.draw_items(item.children().items(), depth + 1, ctx)?;
+            }
         }
         Ok(())
     }

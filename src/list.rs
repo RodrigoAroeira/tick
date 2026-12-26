@@ -4,11 +4,17 @@ use crate::item::Item;
 pub struct List {
     items: Vec<Item>,
     idx: usize,
+    folded: bool,
 }
 
 impl List {
     pub fn new(items: Vec<Item>) -> Self {
-        Self { items, idx: 0 }
+        let folded = !items.is_empty();
+        Self {
+            items,
+            idx: 0,
+            folded,
+        }
     }
 
     pub fn items(&self) -> &[Item] {
@@ -25,6 +31,14 @@ impl List {
 
     pub fn set_idx(&mut self, idx: usize) {
         self.idx = idx;
+    }
+
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    pub fn toggle_fold(&mut self) {
+        self.folded.toggle()
     }
 
     pub fn items_and_idx_mut(&mut self) -> (&mut Vec<Item>, &mut usize) {

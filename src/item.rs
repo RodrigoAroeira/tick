@@ -28,6 +28,13 @@ impl Item {
         &self.children
     }
 
+    /// Children to walk when rendering or navigating: `None` when folded
+    /// with children, `Some(&[])` for a leaf.
+    pub fn visible_children(&self) -> Option<&[Item]> {
+        (!self.children.folded() || self.children.items().is_empty())
+            .then_some(self.children.items())
+    }
+
     pub fn children_mut(&mut self) -> &mut List {
         &mut self.children
     }

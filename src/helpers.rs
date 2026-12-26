@@ -10,6 +10,21 @@ use crate::globals;
 use crate::item::Item;
 use crate::list::List;
 
+fn build_children(lines: &[(usize, bool, String)], idx: &mut usize, depth: usize) -> Vec<Item> {
+    let mut items = Vec::new();
+    while let Some((d, done, title)) = lines.get(*idx) {
+        if *d < depth {
+            break;
+        }
+        let item_done = *done;
+        let item_title = title.clone();
+        *idx += 1;
+        let children = build_children(lines, idx, depth + 1);
+        items.push(Item::new(item_title, List::new(children), item_done));
+    }
+    items
+}
+
 pub fn get_todos_dones<P>(path: P) -> Result<(List, List)>
 where
     P: AsRef<Path>,
@@ -62,40 +77,25 @@ where
         lines.push((depths.len() - 1, done, title.to_string()));
     }
 
-    let mut todos = List::default();
-    let mut dones = List::default();
-    let mut path: Vec<usize> = Vec::new();
+    let mut todo_roots = Vec::new();
+    let mut done_roots = Vec::new();
+    let mut idx = 0;
 
-    let mut root_done = false;
-    let mut last_normalized = 0;
-    for (depth, done, title) in lines {
-        let item = Item::new(title, List::default(), done);
-
-        if depth == 0 {
-            let list = if done { &mut dones } else { &mut todos };
-            let idx = list.items().len();
-            list.items_mut().push(item);
-            path = vec![idx];
-            root_done = done;
-            last_normalized = 0;
-            continue;
+    while idx < lines.len() {
+        let (_, done, title) = &lines[idx];
+        let root_done = *done;
+        let root_title = title.clone();
+        idx += 1;
+        let children = build_children(&lines, &mut idx, 1);
+        let item = Item::new(root_title, List::new(children), root_done);
+        if root_done {
+            done_roots.push(item);
+        } else {
+            todo_roots.push(item);
         }
-
-        if depth <= last_normalized {
-            path.truncate(depth);
-        }
-
-        let mut parent = if root_done { &mut dones } else { &mut todos };
-        for &i in &path {
-            parent = unsafe { parent.items_mut().get_mut(i).unwrap_unchecked() }.children_mut();
-        }
-        let idx = parent.items().len();
-        parent.items_mut().push(item);
-        path.push(idx);
-        last_normalized = depth
     }
 
-    Ok((todos, dones))
+    Ok((List::new(todo_roots), List::new(done_roots)))
 }
 
 pub fn split_to_fit(
