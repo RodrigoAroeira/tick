@@ -8,6 +8,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{globals, helpers, item::Item};
 
+// This struct was added only so clippy would stop busting my balls about too many args to a
+// function
 pub struct DrawListCtx {
     pub is_active_tab: bool,
     pub selected_row: Option<usize>,
