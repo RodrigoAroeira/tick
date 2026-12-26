@@ -1,5 +1,6 @@
 use std::{
     fs::File,
+    hint::unreachable_unchecked,
     io::{self, Write},
     mem,
     path::{Path, PathBuf},
@@ -74,6 +75,97 @@ impl AppState {
             .sum()
     }
 
+    fn subtree_size(item: &Item) -> usize {
+        1 + Self::row_count(item.children())
+    }
+
+    /// Appends the sibling-index path from `list` to the `row`-th item in
+    /// depth-first order. Returns `false` if `row` is out of bounds.
+    fn path_to_row(list: &List, row: &mut usize, path: &mut Vec<usize>) -> bool {
+        for (i, item) in list.items().iter().enumerate() {
+            path.push(i);
+            if *row == 0 {
+                return true;
+            }
+            *row -= 1;
+            if Self::path_to_row(item.children(), row, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+
+    /// Returns the child list reached by following `path` from `list`.
+    fn list_at_path<'a>(list: &'a mut List, path: &[usize]) -> Option<&'a mut List> {
+        let Some((&idx, rest)) = path.split_first() else {
+            return Some(list);
+        };
+        Self::list_at_path(list.items_mut().get_mut(idx)?.children_mut(), rest)
+    }
+
+    fn selected_path(&self) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        let mut row = self.active_list().idx();
+        Self::path_to_row(self.active_list(), &mut row, &mut path).then_some(path)
+    }
+
+    /// Makes the selected item the last child of its preceding sibling.
+    /// The item keeps the same depth-first row.
+    fn indent(&mut self) -> bool {
+        let Some(path) = self.selected_path() else {
+            return false;
+        };
+        let Some((&idx, parent_path)) = path.split_last() else {
+            return false;
+        };
+        if idx == 0 {
+            return false;
+        }
+        let Some(siblings) = Self::list_at_path(self.active_list_mut(), parent_path) else {
+            return false;
+        };
+        let Some(item) = siblings.items_mut().try_remove(idx) else {
+            return false;
+        };
+        let Some(prev) = siblings.items_mut().get_mut(idx - 1) else {
+            unsafe { unreachable_unchecked() }
+        };
+        prev.children_mut().items_mut().push(item);
+        true
+    }
+
+    /// Moves the selected child out of its parent, directly after the parent
+    /// in the grandparent's sibling list.
+    fn dedent(&mut self) -> bool {
+        let Some(path) = self.selected_path() else {
+            return false;
+        };
+        let Some((&item_idx, rest)) = path.split_last() else {
+            return false;
+        };
+        let Some((&parent_idx, grandparent_path)) = rest.split_last() else {
+            return false;
+        };
+        let Some(parent_list) = Self::list_at_path(self.active_list_mut(), grandparent_path) else {
+            return false;
+        };
+        let Some(parent) = parent_list.items_mut().get_mut(parent_idx) else {
+            return false;
+        };
+        let Some(trailing) = parent.children().items().get(item_idx + 1..) else {
+            return false;
+        };
+        let after_rows: usize = trailing.iter().map(Self::subtree_size).sum();
+        let Some(item) = parent.children_mut().items_mut().try_remove(item_idx) else {
+            return false;
+        };
+        parent_list.items_mut().insert(parent_idx + 1, item);
+        let list = self.active_list_mut();
+        list.set_idx(list.idx() + after_rows);
+        true
+    }
+
     /// Returns the `n`-th item in depth-first order, consuming rows from `n`.
     fn nth<'a>(list: &'a List, n: &mut usize) -> Option<&'a Item> {
         for item in list.items() {
@@ -120,25 +212,87 @@ impl AppState {
         )
     }
 
+    fn set_subtree_done(item: &mut Item, done: bool) {
+        item.set_done(done);
+        for child in item.children_mut().items_mut() {
+            Self::set_subtree_done(child, done);
+        }
+    }
+
+    fn item_mut_at_path<'a>(list: &'a mut List, path: &[usize]) -> Option<&'a mut Item> {
+        let (&idx, parent_path) = path.split_last()?;
+        let siblings = Self::list_at_path(list, parent_path)?;
+        siblings.items_mut().get_mut(idx)
+    }
+
+    fn move_root_to_other_tab(&mut self, root_idx: usize, subtree_done: Option<bool>) {
+        let (from, to) = match self.curr_tab {
+            Tab::Todos => (&mut self.todos, &mut self.dones),
+            Tab::Dones => (&mut self.dones, &mut self.todos),
+        };
+        let Some(mut item) = from.items_mut().try_remove(root_idx) else {
+            return;
+        };
+        if let Some(done) = subtree_done {
+            Self::set_subtree_done(&mut item, done);
+        }
+        to.items_mut().push(item);
+        self.active_list_mut().set_idx(root_idx);
+    }
+
     fn enter_press(&mut self) {
-        match self.curr_tab {
-            Tab::Todos => {
-                let idx = self.todos.idx();
-                let Some(value) = self.todos.items_mut().get_mut(idx) else {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let Some((&root_idx, rest)) = path.split_first() else {
+            return;
+        };
+
+        if rest.is_empty() {
+            let done = matches!(self.curr_tab, Tab::Todos);
+            self.move_root_to_other_tab(root_idx, Some(done));
+            return;
+        }
+
+        let now_done = {
+            let Some(item) = Self::item_mut_at_path(self.active_list_mut(), &path) else {
+                return;
+            };
+            let done = !item.done();
+            item.set_done(done);
+            done
+        };
+
+        if now_done {
+            for len in (1..path.len()).rev() {
+                let Some(ancestor) = Self::item_mut_at_path(self.active_list_mut(), &path[..len])
+                else {
                     return;
                 };
-                value.set_done(true);
-                let value = self.todos.items_mut().remove(idx);
-                self.dones.items_mut().push(value);
+                if !ancestor.children().items().iter().all(Item::done) {
+                    break;
+                }
+                ancestor.set_done(true);
             }
-            Tab::Dones => {
-                let idx = self.dones.idx();
-                let Some(value) = self.dones.items_mut().get_mut(idx) else {
+            if self
+                .active_list()
+                .items()
+                .get(root_idx)
+                .is_some_and(Item::done)
+                && matches!(self.curr_tab, Tab::Todos)
+            {
+                self.move_root_to_other_tab(root_idx, Some(true));
+            }
+        } else {
+            for len in 1..path.len() {
+                let Some(ancestor) = Self::item_mut_at_path(self.active_list_mut(), &path[..len])
+                else {
                     return;
                 };
-                value.set_done(false);
-                let value = self.dones.items_mut().remove(idx);
-                self.todos.items_mut().push(value);
+                ancestor.set_done(false);
+            }
+            if matches!(self.curr_tab, Tab::Dones) {
+                self.move_root_to_other_tab(root_idx, None);
             }
         }
     }
@@ -163,43 +317,84 @@ impl AppState {
     }
 
     fn delete(&mut self) {
-        let list = self.active_list_mut();
-        if list.items().is_empty() {
+        let Some(path) = self.selected_path() else {
             return;
-        }
-        let idx = list.idx();
-        list.items_mut().remove(idx);
+        };
+        let Some((&idx, parent_path)) = path.split_last() else {
+            return;
+        };
+        let Some(siblings) = Self::list_at_path(self.active_list_mut(), parent_path) else {
+            return;
+        };
+        let _ = siblings.items_mut().try_remove(idx);
     }
 
     fn move_item(&mut self, direction: KeyCode) {
-        let list = self.active_list_mut();
-        if list.items().is_empty() {
+        let Some(path) = self.selected_path() else {
             return;
-        }
-        let idx_val = list.idx();
-        let new_idx = match direction {
-            KeyCode::Down => (idx_val + 1).min(list.items().len() - 1),
-            KeyCode::Up => idx_val.saturating_sub(1),
+        };
+        let Some((&idx, parent_path)) = path.split_last() else {
+            return;
+        };
+        let Some(siblings) = Self::list_at_path(self.active_list_mut(), parent_path) else {
+            return;
+        };
+        let (new_idx, shift, down) = match direction {
+            KeyCode::Down => {
+                let Some(next) = siblings.items().get(idx + 1) else {
+                    return;
+                };
+                (idx + 1, Self::subtree_size(next), true)
+            }
+            KeyCode::Up => {
+                let Some(prev) = idx.checked_sub(1).and_then(|i| siblings.items().get(i)) else {
+                    return;
+                };
+                (idx - 1, Self::subtree_size(prev), false)
+            }
             _ => unreachable!(),
         };
-        list.items_mut().swap(idx_val, new_idx);
-        list.set_idx(new_idx);
+        siblings.items_mut().swap(idx, new_idx);
+        let list = self.active_list_mut();
+        let row = if down {
+            list.idx() + shift
+        } else {
+            list.idx() - shift
+        };
+        list.set_idx(row);
     }
 
     fn start_insert(&mut self, direction: KeyCode) {
         self.mode = Mode::Insert(InsertMode::New);
-        let done = matches!(self.curr_tab, Tab::Dones);
-        let list = self.active_list_mut();
-        let insert_idx = match direction {
-            KeyCode::Up => list.idx(),
-            KeyCode::Down => list.idx() + 1,
+        let Some(path) = self.selected_path() else {
+            let done = matches!(self.curr_tab, Tab::Dones);
+            let list = self.active_list_mut();
+            let mut item = Item::default();
+            item.set_done(done);
+            list.items_mut().push(item);
+            list.set_idx(0);
+            return;
+        };
+        let Some((&idx, parent_path)) = path.split_last() else {
+            return;
+        };
+        let Some(siblings) = Self::list_at_path(self.active_list_mut(), parent_path) else {
+            return;
+        };
+        let Some(selected) = siblings.items().get(idx) else {
+            return;
+        };
+        let (insert_idx, shift) = match direction {
+            KeyCode::Up => (idx, 0),
+            KeyCode::Down => (idx + 1, Self::subtree_size(selected)),
             _ => unreachable!(),
-        }
-        .clamp(0, list.items().len());
+        };
+        let done = selected.done();
         let mut item = Item::default();
         item.set_done(done);
-        list.items_mut().insert(insert_idx, item);
-        list.set_idx(insert_idx);
+        siblings.items_mut().insert(insert_idx, item);
+        let list = self.active_list_mut();
+        list.set_idx(list.idx() + shift);
     }
 
     fn start_edit(&mut self) {
@@ -409,6 +604,7 @@ impl App {
                     ("i / o", "Insert item above / below"),
                     ("e", "Edit item under cursor"),
                     ("J / K", "Move item under cursor down / up"),
+                    ("> / <", "Indent / dedent item"),
                     ("u", "Undo"),
                     ("Ctrl+r", "Redo"),
                     ("s", "Save"),
@@ -579,6 +775,8 @@ impl App {
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::ToggleFullscreen => self.fullscreen = !self.fullscreen,
+            Action::Indent => self.nested_edit(AppState::indent),
+            Action::Dedent => self.nested_edit(AppState::dedent),
         }
         Ok(())
     }
@@ -627,6 +825,14 @@ impl App {
     fn push_state(&mut self) {
         self.redo_stack.clear();
         self.undo_stack.push(self.curr_state.clone());
+    }
+
+    fn nested_edit(&mut self, edit: fn(&mut AppState) -> bool) {
+        let before = self.curr_state.clone();
+        if edit(&mut self.curr_state) {
+            self.redo_stack.clear();
+            self.undo_stack.push(before);
+        }
     }
 
     fn undo(&mut self) {
@@ -1154,14 +1360,18 @@ mod tests {
         Item::new(title.into(), List::new(children), true)
     }
 
-    fn assert_list_eq(actual: &List, expected: &List) {
-        assert_eq!(actual.idx(), expected.idx());
+    fn assert_tree_eq(actual: &List, expected: &List) {
         assert_eq!(actual.items().len(), expected.items().len());
         for (actual, expected) in actual.items().iter().zip(expected.items()) {
             assert_eq!(actual.title(), expected.title());
             assert_eq!(actual.done(), expected.done());
-            assert_list_eq(actual.children(), expected.children());
+            assert_tree_eq(actual.children(), expected.children());
         }
+    }
+
+    fn assert_list_eq(actual: &List, expected: &List) {
+        assert_eq!(actual.idx(), expected.idx());
+        assert_tree_eq(actual, expected);
     }
 
     fn assert_nested_load_save(
@@ -1402,5 +1612,524 @@ DONE: A
         s.switch_tab(TabAction::Toggle);
         assert_eq!(s.active_list().idx(), 2);
         assert_eq!(s.selected().map(Item::title), Some("c"));
+    }
+
+    fn nested_tree() -> List {
+        List::new(vec![
+            todo(
+                "A",
+                vec![todo("A1", vec![todo("A1a", vec![])]), todo("A2", vec![])],
+            ),
+            todo("B", vec![todo("B1", vec![])]),
+        ])
+    }
+
+    #[test]
+    fn test_indent_under_previous_sibling_keeps_row() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 4);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+        assert!(s.indent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 4);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![todo(
+                "A",
+                vec![
+                    todo("A1", vec![todo("A1a", vec![])]),
+                    todo("A2", vec![]),
+                    todo("B", vec![todo("B1", vec![])]),
+                ],
+            )]),
+        );
+    }
+
+    #[test]
+    fn test_indent_nested_item_under_previous_sibling() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert!(s.indent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo(
+                    "A",
+                    vec![todo("A1", vec![todo("A1a", vec![]), todo("A2", vec![])])],
+                ),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_indent_first_sibling_is_noop() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        for row in [0, 2] {
+            set_cursor(&mut s, row);
+            let before = s.todos.clone();
+            assert!(!s.indent());
+            assert_tree_eq(&s.todos, &before);
+        }
+    }
+
+    #[test]
+    fn test_dedent_moves_item_after_parent() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert!(s.dedent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo("A", vec![todo("A1", vec![todo("A1a", vec![])])]),
+                todo("A2", vec![]),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_dedent_past_trailing_siblings_updates_cursor() {
+        let mut s = nested_state();
+        s.todos = List::new(vec![
+            todo(
+                "A",
+                vec![todo("A1", vec![]), todo("B", vec![]), todo("A2", vec![])],
+            ),
+            todo("C", vec![]),
+        ]);
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+        assert!(s.dedent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo("A", vec![todo("A1", vec![]), todo("A2", vec![])]),
+                todo("B", vec![]),
+                todo("C", vec![]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_dedent_deep_child() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("A1a"));
+        assert!(s.dedent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 2);
+        assert_eq!(s.selected().map(Item::title), Some("A1a"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo(
+                    "A",
+                    vec![todo("A1", vec![]), todo("A1a", vec![]), todo("A2", vec![])],
+                ),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_dedent_root_item_is_noop() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        let before = s.todos.clone();
+        assert!(!s.dedent());
+        assert_tree_eq(&s.todos, &before);
+    }
+
+    #[test]
+    fn test_indent_dedent_undo_redo() {
+        let mut app = App {
+            file_path: PathBuf::new(),
+            curr_state: nested_state(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            fullscreen: false,
+        };
+        app.curr_state.todos = nested_tree();
+        set_cursor(&mut app.curr_state, 4);
+
+        assert!(app.execute_action(Action::Indent).is_ok());
+        app.curr_state.clamp_indexes();
+        assert_eq!(app.undo_stack.len(), 1);
+        assert_eq!(app.curr_state.selected().map(Item::title), Some("B"));
+
+        assert!(app.execute_action(Action::Undo).is_ok());
+        assert_eq!(app.undo_stack.len(), 0);
+        assert_eq!(app.redo_stack.len(), 1);
+        assert_tree_eq(&app.curr_state.todos, &nested_tree());
+
+        assert!(app.execute_action(Action::Redo).is_ok());
+        assert_eq!(app.undo_stack.len(), 1);
+        assert_eq!(app.curr_state.selected().map(Item::title), Some("B"));
+
+        // No-op indents do not push an undo snapshot.
+        set_cursor(&mut app.curr_state, 0);
+        assert!(app.execute_action(Action::Indent).is_ok());
+        assert_eq!(app.undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn test_indent_dedent_in_dones_tab() {
+        let mut s = nested_state();
+        s.curr_tab = Tab::Dones;
+        s.dones = List::new(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]);
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("Y"));
+        assert!(s.indent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 2);
+        assert!(s.dones.items().iter().all(Item::done));
+        assert_eq!(s.todos.idx(), 0);
+
+        assert!(s.dedent());
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 2);
+        assert_eq!(s.selected().map(Item::title), Some("Y"));
+        assert_tree_eq(
+            &s.dones,
+            &List::new(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]),
+        );
+    }
+
+    #[test]
+    fn test_enter_on_child_toggles_in_place() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        s.enter_press();
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert!(s.selected().unwrap().done());
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo(
+                    "A",
+                    vec![todo("A1", vec![todo("A1a", vec![])]), done("A2", vec![])],
+                ),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+        assert!(s.dones.items().is_empty());
+    }
+
+    #[test]
+    fn test_enter_on_last_child_bubbles_and_moves_root() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = List::new(vec![
+            todo("A", vec![done("A1", vec![]), todo("A2", vec![])]),
+            todo("B", vec![]),
+        ]);
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        s.enter_press();
+        s.clamp_indexes();
+        assert_tree_eq(&s.todos, &List::new(vec![todo("B", vec![])]));
+        assert_tree_eq(
+            &s.dones,
+            &List::new(vec![done(
+                "A",
+                vec![done("A1", vec![]), done("A2", vec![])],
+            )]),
+        );
+        assert_eq!(s.todos.idx(), 0);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+    }
+
+    #[test]
+    fn test_enter_on_deep_child_bubbles_only_when_all_siblings_done() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = List::new(vec![todo(
+            "A",
+            vec![
+                todo("A1", vec![done("A1a", vec![]), todo("A1b", vec![])]),
+                done("A2", vec![]),
+            ],
+        )]);
+        set_cursor(&mut s, 3);
+        assert_eq!(s.selected().map(Item::title), Some("A1b"));
+        s.enter_press();
+        s.clamp_indexes();
+        assert!(s.todos.items().is_empty());
+        assert_tree_eq(
+            &s.dones,
+            &List::new(vec![done(
+                "A",
+                vec![
+                    done("A1", vec![done("A1a", vec![]), done("A1b", vec![])]),
+                    done("A2", vec![]),
+                ],
+            )]),
+        );
+    }
+
+    #[test]
+    fn test_enter_on_root_with_children_moves_whole_subtree() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 0);
+        s.enter_press();
+        s.clamp_indexes();
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![todo("B", vec![todo("B1", vec![])])]),
+        );
+        assert_tree_eq(
+            &s.dones,
+            &List::new(vec![done(
+                "A",
+                vec![done("A1", vec![done("A1a", vec![])]), done("A2", vec![])],
+            )]),
+        );
+        assert_eq!(s.todos.idx(), 0);
+        assert_eq!(s.selected().map(Item::title), Some("B"));
+
+        s.curr_tab = Tab::Dones;
+        s.dones.set_idx(0);
+        s.enter_press();
+        s.clamp_indexes();
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo("B", vec![todo("B1", vec![])]),
+                todo(
+                    "A",
+                    vec![todo("A1", vec![todo("A1a", vec![])]), todo("A2", vec![])],
+                ),
+            ]),
+        );
+        assert!(s.dones.items().is_empty());
+    }
+
+    #[test]
+    fn test_enter_uncheck_child_in_dones_moves_root_to_todos() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = List::default();
+        s.curr_tab = Tab::Dones;
+        s.dones = List::new(vec![done(
+            "X",
+            vec![done("X1", vec![]), done("X2", vec![])],
+        )]);
+        set_cursor(&mut s, 1);
+        assert_eq!(s.selected().map(Item::title), Some("X1"));
+        s.enter_press();
+        s.clamp_indexes();
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![todo(
+                "X",
+                vec![todo("X1", vec![]), done("X2", vec![])],
+            )]),
+        );
+        assert!(s.dones.items().is_empty());
+        assert_eq!(s.todos.idx(), 0);
+        s.switch_tab(TabAction::Toggle);
+        assert_eq!(s.selected().map(Item::title), Some("X"));
+    }
+
+    #[test]
+    fn test_enter_uncheck_done_child_in_todos_leaves_root_in_todos() {
+        let mut s = nested_state();
+        s.dones = List::default();
+        s.todos = List::new(vec![todo(
+            "A",
+            vec![done("A1", vec![]), todo("A2", vec![])],
+        )]);
+        set_cursor(&mut s, 1);
+        s.enter_press();
+        s.clamp_indexes();
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![todo(
+                "A",
+                vec![todo("A1", vec![]), todo("A2", vec![])],
+            )]),
+        );
+        assert!(s.dones.items().is_empty());
+    }
+
+    #[test]
+    fn test_nested_delete_removes_subtree() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 1);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+        s.delete();
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 1);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo("A", vec![todo("A2", vec![])]),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_nested_move_item_stays_in_sibling_list() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 1);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+        s.move_item(KeyCode::Down);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 2);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo(
+                    "A",
+                    vec![todo("A2", vec![]), todo("A1", vec![todo("A1a", vec![])])],
+                ),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+        s.move_item(KeyCode::Up);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 1);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+        assert_tree_eq(&s.todos, &nested_tree());
+    }
+
+    #[test]
+    fn test_nested_move_item_shifts_cursor_by_subtree_size() {
+        let mut s = nested_state();
+        s.todos = List::new(vec![todo(
+            "A",
+            vec![
+                todo("A1", vec![todo("A1a", vec![])]),
+                todo("A2", vec![todo("A2a", vec![])]),
+                todo("A3", vec![]),
+            ],
+        )]);
+        set_cursor(&mut s, 1);
+        s.move_item(KeyCode::Down);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+        s.move_item(KeyCode::Up);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 1);
+        assert_eq!(s.selected().map(Item::title), Some("A1"));
+    }
+
+    #[test]
+    fn test_nested_move_item_at_sibling_boundary_is_noop() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        let before = s.todos.clone();
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("A1a"));
+        s.move_item(KeyCode::Up);
+        assert_tree_eq(&s.todos, &before);
+        set_cursor(&mut s, 5);
+        assert_eq!(s.selected().map(Item::title), Some("B1"));
+        s.move_item(KeyCode::Down);
+        assert_tree_eq(&s.todos, &before);
+    }
+
+    #[test]
+    fn test_nested_insert_above_and_below() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+
+        s.start_insert(KeyCode::Up);
+        assert_eq!(s.active_list().idx(), 3);
+        s.insert_action(InsertAction::Char('N'));
+        s.insert_action(InsertAction::Enter);
+        assert_eq!(s.selected().map(Item::title), Some("N"));
+        assert!(!s.selected().unwrap().done());
+
+        move_cursor(&mut s, KeyCode::Down);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        s.start_insert(KeyCode::Down);
+        assert_eq!(s.active_list().idx(), 5);
+        s.insert_action(InsertAction::Char('M'));
+        s.insert_action(InsertAction::Enter);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 5);
+        assert_eq!(s.selected().map(Item::title), Some("M"));
+        assert_tree_eq(
+            &s.todos,
+            &List::new(vec![
+                todo(
+                    "A",
+                    vec![
+                        todo("A1", vec![todo("A1a", vec![])]),
+                        todo("N", vec![]),
+                        todo("A2", vec![]),
+                        todo("M", vec![]),
+                    ],
+                ),
+                todo("B", vec![todo("B1", vec![])]),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_nested_insert_cancel_removes_new_item() {
+        let mut s = nested_state();
+        s.todos = nested_tree();
+        set_cursor(&mut s, 2);
+        assert_eq!(s.selected().map(Item::title), Some("A1a"));
+        s.start_insert(KeyCode::Down);
+        s.insert_action(InsertAction::Cancel);
+        s.clamp_indexes();
+        assert_eq!(s.active_list().idx(), 3);
+        assert_eq!(s.selected().map(Item::title), Some("A2"));
+        assert_tree_eq(&s.todos, &nested_tree());
+    }
+
+    #[test]
+    fn test_indent_dedent_keybinds() {
+        use crossterm::event::KeyModifiers;
+        assert!(matches!(
+            Action::try_from(crossterm::event::KeyEvent::new(
+                KeyCode::Char('>'),
+                KeyModifiers::SHIFT
+            )),
+            Ok(Action::Indent)
+        ));
+        assert!(matches!(
+            Action::try_from(crossterm::event::KeyEvent::new(
+                KeyCode::Char('<'),
+                KeyModifiers::SHIFT
+            )),
+            Ok(Action::Dedent)
+        ));
     }
 }

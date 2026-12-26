@@ -24,6 +24,8 @@ pub enum Action {
     Undo,
     Redo,
     ToggleFullscreen,
+    Indent,
+    Dedent,
 }
 
 impl TryFrom<KeyEvent> for Action {
@@ -53,6 +55,8 @@ impl TryFrom<KeyEvent> for Action {
             Char('i') => Self::Insert(Up),
             Char('o') => Self::Insert(Down),
             Char('e') => Self::Edit,
+            Char('>') => Self::Indent,
+            Char('<') => Self::Dedent,
 
             // ── Navigation ─────────────────────────────────
             // Vim keys
