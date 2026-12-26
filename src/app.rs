@@ -80,14 +80,16 @@ impl AppState {
 
     /// Appends the sibling-index path from `list` to the `row`-th item in
     /// depth-first order. Returns `false` if `row` is out of bounds.
-    fn path_to_row(list: &List, row: &mut usize, path: &mut Vec<usize>) -> bool {
-        for (i, item) in list.items().iter().enumerate() {
+    fn path_to_row(items: &[Item], row: &mut usize, path: &mut Vec<usize>) -> bool {
+        for (i, item) in items.iter().enumerate() {
             path.push(i);
             if *row == 0 {
                 return true;
             }
             *row -= 1;
-            if Self::path_to_row(item.children(), row, path) {
+            if let Some(children) = item.visible_children()
+                && Self::path_to_row(children, row, path)
+            {
                 return true;
             }
             path.pop();
@@ -106,7 +108,7 @@ impl AppState {
     fn selected_path(&self) -> Option<Vec<usize>> {
         let mut path = Vec::new();
         let mut row = self.active_list().idx();
-        Self::path_to_row(self.active_list(), &mut row, &mut path).then_some(path)
+        Self::path_to_row(self.active_list().items(), &mut row, &mut path).then_some(path)
     }
 
     /// Makes the selected item the last child of its preceding sibling.
@@ -166,13 +168,15 @@ impl AppState {
     }
 
     /// Returns the `n`-th item in depth-first order, consuming rows from `n`.
-    fn nth<'a>(list: &'a List, n: &mut usize) -> Option<&'a Item> {
-        for item in list.items() {
+    fn nth<'a>(items: &'a [Item], n: &mut usize) -> Option<&'a Item> {
+        for item in items {
             if *n == 0 {
                 return Some(item);
             }
             *n -= 1;
-            if let Some(found) = Self::nth(item.children(), n) {
+            if let Some(children) = item.visible_children()
+                && let Some(found) = Self::nth(children, n)
+            {
                 return Some(found);
             }
         }
@@ -188,6 +192,9 @@ impl AppState {
                 return Some(item);
             }
             *n -= 1;
+            if item.children().folded() {
+                continue;
+            }
             let (children, child_idx) = item.children_mut().items_and_idx_mut();
             if let Some(found) = Self::nth_mut(children, n, child_idx) {
                 return Some(found);
@@ -198,7 +205,7 @@ impl AppState {
 
     fn selected(&self) -> Option<&Item> {
         let mut cursor = self.active_list().idx();
-        Self::nth(self.active_list(), &mut cursor)
+        Self::nth(self.active_list().items(), &mut cursor)
     }
 
     fn selected_mut(&mut self) -> Option<&mut Item> {
