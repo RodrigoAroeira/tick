@@ -26,6 +26,7 @@ pub enum Action {
     ToggleFullscreen,
     Indent,
     Dedent,
+    Fold,
 }
 
 impl TryFrom<KeyEvent> for Action {
@@ -50,6 +51,7 @@ impl TryFrom<KeyEvent> for Action {
             Char('n') => Self::ShowNumber,
             Char('f') => Self::ToggleFullscreen,
             Char('s') => Self::Save,
+            Char('z') => Self::Fold,
 
             // ── Insert / Edit ───────────────────────────────
             Char('i') => Self::Insert(Up),

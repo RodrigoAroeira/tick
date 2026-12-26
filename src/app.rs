@@ -69,14 +69,13 @@ impl AppState {
     }
 
     fn row_count(list: &List) -> usize {
-        list.items()
-            .iter()
-            .map(|item| 1 + Self::row_count(item.children()))
-            .sum()
+        list.items().iter().map(Self::subtree_size).sum()
     }
 
     fn subtree_size(item: &Item) -> usize {
-        1 + Self::row_count(item.children())
+        1 + item
+            .visible_children()
+            .map_or(0, |items| items.iter().map(Self::subtree_size).sum())
     }
 
     /// Appends the sibling-index path from `list` to the `row`-th item in
@@ -610,6 +609,7 @@ impl App {
                     ("s", "Save"),
                     ("q", "Save and quit"),
                     ("Q", "Quit without saving"),
+                    ("z", "Toggle fold"),
                 ],
             ),
             (
@@ -777,6 +777,13 @@ impl App {
             Action::ToggleFullscreen => self.fullscreen = !self.fullscreen,
             Action::Indent => self.nested_edit(AppState::indent),
             Action::Dedent => self.nested_edit(AppState::dedent),
+            Action::Fold => {
+                if let Some(list) = self.curr_state.selected_mut().map(|it| it.children_mut())
+                    && !list.items().is_empty()
+                {
+                    list.toggle_fold();
+                }
+            }
         }
         Ok(())
     }
@@ -1352,12 +1359,20 @@ mod tests {
         assert!(err.to_string().contains("Malformed line"));
     }
 
+    fn unfolded(items: Vec<Item>) -> List {
+        let mut list = List::new(items);
+        if list.folded() {
+            list.toggle_fold();
+        }
+        list
+    }
+
     fn todo(title: &str, children: Vec<Item>) -> Item {
-        Item::new(title.into(), List::new(children), false)
+        Item::new(title.into(), unfolded(children), false)
     }
 
     fn done(title: &str, children: Vec<Item>) -> Item {
-        Item::new(title.into(), List::new(children), true)
+        Item::new(title.into(), unfolded(children), true)
     }
 
     fn assert_tree_eq(actual: &List, expected: &List) {
@@ -1383,8 +1398,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = todo_file(dir.path(), contents);
         let app = App::new(&path).unwrap();
-        assert_list_eq(&app.curr_state.todos, &List::new(expected_todos));
-        assert_list_eq(&app.curr_state.dones, &List::new(expected_dones));
+        assert_list_eq(&app.curr_state.todos, &unfolded(expected_todos));
+        assert_list_eq(&app.curr_state.dones, &unfolded(expected_dones));
         app.save().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected_saved);
     }
@@ -1526,14 +1541,14 @@ DONE: A
 
     fn nested_state() -> AppState {
         AppState {
-            todos: List::new(vec![
+            todos: unfolded(vec![
                 todo(
                     "A",
                     vec![todo("A1", vec![todo("A1a", vec![])]), todo("A2", vec![])],
                 ),
                 todo("B", vec![]),
             ]),
-            dones: List::new(vec![done("X", vec![])]),
+            dones: unfolded(vec![done("X", vec![])]),
             curr_tab: Tab::Todos,
             show_number: false,
             mode: Mode::Normal,
@@ -1615,7 +1630,7 @@ DONE: A
     }
 
     fn nested_tree() -> List {
-        List::new(vec![
+        unfolded(vec![
             todo(
                 "A",
                 vec![todo("A1", vec![todo("A1a", vec![])]), todo("A2", vec![])],
@@ -1636,7 +1651,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("B"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![todo(
+            &unfolded(vec![todo(
                 "A",
                 vec![
                     todo("A1", vec![todo("A1a", vec![])]),
@@ -1659,7 +1674,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A2"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo(
                     "A",
                     vec![todo("A1", vec![todo("A1a", vec![]), todo("A2", vec![])])],
@@ -1693,7 +1708,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A2"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo("A", vec![todo("A1", vec![todo("A1a", vec![])])]),
                 todo("A2", vec![]),
                 todo("B", vec![todo("B1", vec![])]),
@@ -1704,7 +1719,7 @@ DONE: A
     #[test]
     fn test_dedent_past_trailing_siblings_updates_cursor() {
         let mut s = nested_state();
-        s.todos = List::new(vec![
+        s.todos = unfolded(vec![
             todo(
                 "A",
                 vec![todo("A1", vec![]), todo("B", vec![]), todo("A2", vec![])],
@@ -1719,7 +1734,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("B"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo("A", vec![todo("A1", vec![]), todo("A2", vec![])]),
                 todo("B", vec![]),
                 todo("C", vec![]),
@@ -1739,7 +1754,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A1a"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo(
                     "A",
                     vec![todo("A1", vec![]), todo("A1a", vec![]), todo("A2", vec![])],
@@ -1794,7 +1809,7 @@ DONE: A
     fn test_indent_dedent_in_dones_tab() {
         let mut s = nested_state();
         s.curr_tab = Tab::Dones;
-        s.dones = List::new(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]);
+        s.dones = unfolded(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]);
         set_cursor(&mut s, 2);
         assert_eq!(s.selected().map(Item::title), Some("Y"));
         assert!(s.indent());
@@ -1809,7 +1824,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("Y"));
         assert_tree_eq(
             &s.dones,
-            &List::new(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]),
+            &unfolded(vec![done("X", vec![done("X1", vec![])]), done("Y", vec![])]),
         );
     }
 
@@ -1827,7 +1842,7 @@ DONE: A
         assert!(s.selected().unwrap().done());
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo(
                     "A",
                     vec![todo("A1", vec![todo("A1a", vec![])]), done("A2", vec![])],
@@ -1842,7 +1857,7 @@ DONE: A
     fn test_enter_on_last_child_bubbles_and_moves_root() {
         let mut s = nested_state();
         s.dones = List::default();
-        s.todos = List::new(vec![
+        s.todos = unfolded(vec![
             todo("A", vec![done("A1", vec![]), todo("A2", vec![])]),
             todo("B", vec![]),
         ]);
@@ -1850,10 +1865,10 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A2"));
         s.enter_press();
         s.clamp_indexes();
-        assert_tree_eq(&s.todos, &List::new(vec![todo("B", vec![])]));
+        assert_tree_eq(&s.todos, &unfolded(vec![todo("B", vec![])]));
         assert_tree_eq(
             &s.dones,
-            &List::new(vec![done(
+            &unfolded(vec![done(
                 "A",
                 vec![done("A1", vec![]), done("A2", vec![])],
             )]),
@@ -1866,7 +1881,7 @@ DONE: A
     fn test_enter_on_deep_child_bubbles_only_when_all_siblings_done() {
         let mut s = nested_state();
         s.dones = List::default();
-        s.todos = List::new(vec![todo(
+        s.todos = unfolded(vec![todo(
             "A",
             vec![
                 todo("A1", vec![done("A1a", vec![]), todo("A1b", vec![])]),
@@ -1880,7 +1895,7 @@ DONE: A
         assert!(s.todos.items().is_empty());
         assert_tree_eq(
             &s.dones,
-            &List::new(vec![done(
+            &unfolded(vec![done(
                 "A",
                 vec![
                     done("A1", vec![done("A1a", vec![]), done("A1b", vec![])]),
@@ -1900,11 +1915,11 @@ DONE: A
         s.clamp_indexes();
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![todo("B", vec![todo("B1", vec![])])]),
+            &unfolded(vec![todo("B", vec![todo("B1", vec![])])]),
         );
         assert_tree_eq(
             &s.dones,
-            &List::new(vec![done(
+            &unfolded(vec![done(
                 "A",
                 vec![done("A1", vec![done("A1a", vec![])]), done("A2", vec![])],
             )]),
@@ -1918,7 +1933,7 @@ DONE: A
         s.clamp_indexes();
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo("B", vec![todo("B1", vec![])]),
                 todo(
                     "A",
@@ -1935,7 +1950,7 @@ DONE: A
         s.dones = List::default();
         s.todos = List::default();
         s.curr_tab = Tab::Dones;
-        s.dones = List::new(vec![done(
+        s.dones = unfolded(vec![done(
             "X",
             vec![done("X1", vec![]), done("X2", vec![])],
         )]);
@@ -1945,7 +1960,7 @@ DONE: A
         s.clamp_indexes();
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![todo(
+            &unfolded(vec![todo(
                 "X",
                 vec![todo("X1", vec![]), done("X2", vec![])],
             )]),
@@ -1960,7 +1975,7 @@ DONE: A
     fn test_enter_uncheck_done_child_in_todos_leaves_root_in_todos() {
         let mut s = nested_state();
         s.dones = List::default();
-        s.todos = List::new(vec![todo(
+        s.todos = unfolded(vec![todo(
             "A",
             vec![done("A1", vec![]), todo("A2", vec![])],
         )]);
@@ -1969,7 +1984,7 @@ DONE: A
         s.clamp_indexes();
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![todo(
+            &unfolded(vec![todo(
                 "A",
                 vec![todo("A1", vec![]), todo("A2", vec![])],
             )]),
@@ -1989,7 +2004,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A2"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo("A", vec![todo("A2", vec![])]),
                 todo("B", vec![todo("B1", vec![])]),
             ]),
@@ -2008,7 +2023,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("A1"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo(
                     "A",
                     vec![todo("A2", vec![]), todo("A1", vec![todo("A1a", vec![])])],
@@ -2026,7 +2041,7 @@ DONE: A
     #[test]
     fn test_nested_move_item_shifts_cursor_by_subtree_size() {
         let mut s = nested_state();
-        s.todos = List::new(vec![todo(
+        s.todos = unfolded(vec![todo(
             "A",
             vec![
                 todo("A1", vec![todo("A1a", vec![])]),
@@ -2085,7 +2100,7 @@ DONE: A
         assert_eq!(s.selected().map(Item::title), Some("M"));
         assert_tree_eq(
             &s.todos,
-            &List::new(vec![
+            &unfolded(vec![
                 todo(
                     "A",
                     vec![
