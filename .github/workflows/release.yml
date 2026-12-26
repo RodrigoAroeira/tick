@@ -86,7 +86,10 @@ jobs:
             sha=$(jq -r '.sha' <<< "$candidate")
             version=$(jq -r '.version' <<< "$candidate")
             tag="v$version"
-            git tag -a "$tag" -m "Release $tag" "$sha"
+            committer_name=$(git show -s --format=%cn "$sha")
+            committer_email=$(git show -s --format=%ce "$sha")
+            git -c user.name="$committer_name" -c user.email="$committer_email" \
+              tag -a "$tag" -m "Release $tag" "$sha"
             git push origin "$tag"
             tags=$(jq -c --arg tag "$tag" '. + [$tag]' <<< "$tags")
           done < <(jq -c '.[]' <<< "$CANDIDATES")
