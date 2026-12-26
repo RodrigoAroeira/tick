@@ -36,7 +36,6 @@ pub struct AppState {
     pub todos: List,
     pub dones: List,
     pub curr_tab: Tab,
-    pub cursor: usize,
     pub show_number: bool,
     pub mode: Mode,
 }
@@ -89,17 +88,17 @@ impl AppState {
         None
     }
 
-    /// Mutable variant of `nth`, syncing `List::idx` along the descent so
-    /// every level knows its selected sibling index.
-    fn nth_mut<'a>(list: &'a mut List, n: &mut usize) -> Option<&'a mut Item> {
-        let (items, sel_idx) = list.items_and_idx_mut();
-        for (idx, item) in items.iter_mut().enumerate() {
-            *sel_idx = idx;
+    /// Mutable variant of `nth`, syncing `List::idx` on nested levels along
+    /// the descent so every child list knows its selected sibling index.
+    fn nth_mut<'a>(items: &'a mut [Item], n: &mut usize, idx: &mut usize) -> Option<&'a mut Item> {
+        for (i, item) in items.iter_mut().enumerate() {
+            *idx = i;
             if *n == 0 {
                 return Some(item);
             }
             *n -= 1;
-            if let Some(found) = Self::nth_mut(item.children_mut(), n) {
+            let (children, child_idx) = item.children_mut().items_and_idx_mut();
+            if let Some(found) = Self::nth_mut(children, n, child_idx) {
                 return Some(found);
             }
         }
@@ -107,13 +106,18 @@ impl AppState {
     }
 
     fn selected(&self) -> Option<&Item> {
-        let mut cursor = self.cursor;
+        let mut cursor = self.active_list().idx();
         Self::nth(self.active_list(), &mut cursor)
     }
 
     fn selected_mut(&mut self) -> Option<&mut Item> {
-        let mut cursor = self.cursor;
-        Self::nth_mut(self.active_list_mut(), &mut cursor)
+        let mut cursor = self.active_list().idx();
+        let mut scratch = 0;
+        Self::nth_mut(
+            self.active_list_mut().items_mut(),
+            &mut cursor,
+            &mut scratch,
+        )
     }
 
     fn enter_press(&mut self) {
@@ -153,7 +157,9 @@ impl AppState {
             KeyCode::Down => 1,
             _ => unreachable!(),
         };
-        self.cursor = self.cursor.saturating_add_signed(delta);
+        let list = self.active_list_mut();
+        let cursor = list.idx().saturating_add_signed(delta);
+        list.set_idx(cursor);
     }
 
     fn delete(&mut self) {
@@ -178,7 +184,6 @@ impl AppState {
         };
         list.items_mut().swap(idx_val, new_idx);
         list.set_idx(new_idx);
-        self.cursor = new_idx;
     }
 
     fn start_insert(&mut self, direction: KeyCode) {
@@ -195,7 +200,6 @@ impl AppState {
         item.set_done(done);
         list.items_mut().insert(insert_idx, item);
         list.set_idx(insert_idx);
-        self.cursor = insert_idx;
     }
 
     fn start_edit(&mut self) {
@@ -249,16 +253,18 @@ impl AppState {
     }
 
     fn goto_list_pos(&mut self, pos: usize) {
-        self.cursor = pos;
+        self.active_list_mut().set_idx(pos);
     }
 
     fn clamp_indexes(&mut self) {
-        self.todos.clamp_idx();
-        self.dones.clamp_idx();
-        let max = Self::row_count(self.active_list()).saturating_sub(1);
-        self.cursor = self.cursor.min(max);
-        let mut cursor = self.cursor;
-        Self::nth_mut(self.active_list_mut(), &mut cursor);
+        for list in [&mut self.todos, &mut self.dones] {
+            let max = Self::row_count(list).saturating_sub(1);
+            let row = list.idx().min(max);
+            list.set_idx(row);
+            let mut cursor = row;
+            let mut scratch = 0;
+            Self::nth_mut(list.items_mut(), &mut cursor, &mut scratch);
+        }
     }
 }
 
@@ -283,7 +289,6 @@ impl App {
                 todos,
                 dones,
                 curr_tab: Tab::Todos,
-                cursor: 0,
                 show_number: false,
                 mode: Mode::Normal,
             },
@@ -466,7 +471,6 @@ impl App {
         let (cols, rows) = term_size;
         let col_mid = cols / 2;
         let last_row = rows - 1;
-        let cursor = self.curr_state.cursor;
 
         if self.fullscreen {
             let full_width = (cols as usize).saturating_sub(1);
@@ -476,7 +480,7 @@ impl App {
                     0,
                     &mut DrawListCtx {
                         is_active_tab: true,
-                        selected_row: Some(cursor),
+                        selected_row: Some(self.curr_state.todos.idx()),
                         row: 0,
                         current_line: 1,
                         col_offset: 0,
@@ -490,7 +494,7 @@ impl App {
                     0,
                     &mut DrawListCtx {
                         is_active_tab: true,
-                        selected_row: Some(cursor),
+                        selected_row: Some(self.curr_state.dones.idx()),
                         row: 0,
                         current_line: 1,
                         col_offset: 0,
@@ -510,7 +514,7 @@ impl App {
                 &mut DrawListCtx {
                     is_active_tab: matches!(self.curr_state.curr_tab, Tab::Todos),
                     selected_row: (matches!(self.curr_state.curr_tab, Tab::Todos))
-                        .then_some(cursor),
+                        .then_some(self.curr_state.todos.idx()),
                     row: 0,
                     current_line: 1,
                     col_offset: 0,
@@ -525,7 +529,7 @@ impl App {
                 &mut DrawListCtx {
                     is_active_tab: matches!(self.curr_state.curr_tab, Tab::Dones),
                     selected_row: (matches!(self.curr_state.curr_tab, Tab::Dones))
-                        .then_some(cursor),
+                        .then_some(self.curr_state.dones.idx()),
                     row: 0,
                     current_line: 1,
                     col_offset: col_mid,
@@ -655,7 +659,6 @@ mod tests {
                 .map(|s| Item::new(s.to_string(), List::default(), true))
                 .collect(),
             curr_tab: Tab::Todos,
-            cursor: 0,
             show_number: false,
             mode: Mode::Normal,
         }
@@ -667,7 +670,7 @@ mod tests {
 
     // Mirror the clamp at the end of `App::main_loop` for direct state calls.
     fn set_cursor(s: &mut AppState, pos: usize) {
-        s.cursor = pos;
+        s.active_list_mut().set_idx(pos);
         s.clamp_indexes();
     }
 
@@ -753,9 +756,9 @@ mod tests {
     fn test_cursor_move_down_in_todos() {
         let mut s = state(&["a", "b", "c"], &[]);
         move_cursor(&mut s, KeyCode::Down);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
         move_cursor(&mut s, KeyCode::Down);
-        assert_eq!(s.cursor, 2);
+        assert_eq!(s.active_list().idx(), 2);
     }
 
     #[test]
@@ -763,14 +766,14 @@ mod tests {
         let mut s = state(&["a", "b", "c"], &[]);
         set_cursor(&mut s, 2);
         move_cursor(&mut s, KeyCode::Up);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
     fn test_cursor_move_up_at_zero_stays_zero() {
         let mut s = state(&["a", "b"], &[]);
         move_cursor(&mut s, KeyCode::Up);
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
@@ -778,7 +781,7 @@ mod tests {
         let mut s = state(&[], &["x", "y"]);
         s.curr_tab = Tab::Dones;
         move_cursor(&mut s, KeyCode::Down);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
@@ -816,7 +819,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Down);
         assert_eq!(titles(s.todos.items()), ["b", "a"]);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
@@ -825,7 +828,7 @@ mod tests {
         set_cursor(&mut s, 1);
         s.move_item(KeyCode::Up);
         assert_eq!(titles(s.todos.items()), ["b", "a"]);
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
@@ -834,7 +837,7 @@ mod tests {
         set_cursor(&mut s, 1);
         s.move_item(KeyCode::Down);
         assert_eq!(titles(s.todos.items()), ["a", "b"]);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
@@ -842,7 +845,7 @@ mod tests {
         let mut s = state(&["a", "b"], &[]);
         s.move_item(KeyCode::Up);
         assert_eq!(titles(s.todos.items()), ["a", "b"]);
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
@@ -857,7 +860,7 @@ mod tests {
         let mut s = state(&["b", "c"], &[]);
         s.start_insert(KeyCode::Up);
         assert_eq!(titles(s.todos.items()), ["", "b", "c"]);
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
 
@@ -866,7 +869,7 @@ mod tests {
         let mut s = state(&["a", "c"], &[]);
         s.start_insert(KeyCode::Down);
         assert_eq!(titles(s.todos.items()), ["a", "", "c"]);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
         assert!(matches!(s.mode, Mode::Insert(InsertMode::New)));
     }
 
@@ -875,7 +878,7 @@ mod tests {
         let mut s = state(&["a"], &[]);
         s.start_insert(KeyCode::Down);
         assert_eq!(titles(s.todos.items()), ["a", ""]);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
@@ -1009,14 +1012,14 @@ mod tests {
     fn test_goto_list_pos_sets_index() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.goto_list_pos(2);
-        assert_eq!(s.cursor, 2);
+        assert_eq!(s.active_list().idx(), 2);
     }
 
     #[test]
     fn test_goto_end_sets_max() {
         let mut s = state(&["a", "b", "c"], &[]);
         s.goto_list_pos(usize::MAX);
-        assert_eq!(s.cursor, usize::MAX);
+        assert_eq!(s.active_list().idx(), usize::MAX);
     }
 
     #[test]
@@ -1024,40 +1027,40 @@ mod tests {
         let mut s = state(&[], &["x", "y", "z"]);
         s.curr_tab = Tab::Dones;
         s.goto_list_pos(1);
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
     fn test_clamp_indexes_brings_out_of_bounds_down() {
         let mut s = state(&["a", "b"], &[]);
-        s.cursor = 5;
+        s.todos.set_idx(5);
         s.clamp_indexes();
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     #[test]
     fn test_clamp_indexes_empty_list_sets_zero() {
         let mut s = state(&[], &[]);
-        s.cursor = 0;
+        s.todos.set_idx(0);
         s.clamp_indexes();
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
     fn test_clamp_indexes_dones() {
         let mut s = state(&[], &["x"]);
         s.curr_tab = Tab::Dones;
-        s.cursor = 10;
+        s.dones.set_idx(10);
         s.clamp_indexes();
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
     fn test_clamp_indexes_valid_index_unchanged() {
         let mut s = state(&["a", "b", "c"], &[]);
-        s.cursor = 1;
+        s.todos.set_idx(1);
         s.clamp_indexes();
-        assert_eq!(s.cursor, 1);
+        assert_eq!(s.active_list().idx(), 1);
     }
 
     fn todo_file(dir: &Path, contents: &str) -> PathBuf {
@@ -1119,7 +1122,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = todo_file(dir.path(), "TODO: a\nTODO: b\nDONE: x\n");
         let s = App::new(&path).unwrap().curr_state;
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
         assert_eq!(s.todos.idx(), 0);
         assert_eq!(s.dones.idx(), 0);
     }
@@ -1322,7 +1325,6 @@ DONE: A
             ]),
             dones: List::new(vec![done("X", vec![])]),
             curr_tab: Tab::Todos,
-            cursor: 0,
             show_number: false,
             mode: Mode::Normal,
         }
@@ -1334,27 +1336,27 @@ DONE: A
         assert_eq!(AppState::row_count(&s.todos), 5);
         let expected = ["A", "A1", "A1a", "A2", "B"];
         for (row, title) in expected.iter().enumerate() {
-            assert_eq!(s.cursor, row);
+            assert_eq!(s.active_list().idx(), row);
             assert_eq!(s.selected().map(Item::title), Some(*title));
             assert_eq!(s.get_current_buffer(), Some(*title));
             move_cursor(&mut s, KeyCode::Down);
         }
-        assert_eq!(s.cursor, 4);
+        assert_eq!(s.active_list().idx(), 4);
         for (row, title) in expected.iter().enumerate().rev() {
-            assert_eq!(s.cursor, row);
+            assert_eq!(s.active_list().idx(), row);
             assert_eq!(s.selected().map(Item::title), Some(*title));
             move_cursor(&mut s, KeyCode::Up);
         }
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
     }
 
     #[test]
     fn test_nested_cursor_syncs_level_indices() {
         let mut s = nested_state();
         set_cursor(&mut s, 3);
-        assert_eq!(s.cursor, 3);
+        assert_eq!(s.active_list().idx(), 3);
         assert_eq!(s.selected().map(Item::title), Some("A2"));
-        assert_eq!(s.todos.idx(), 0);
+        assert_eq!(s.todos.idx(), 3); // root idx is the depth-first cursor
         assert_eq!(s.todos.items()[0].children().idx(), 1);
         assert_eq!(s.todos.items()[0].children().items()[1].children().idx(), 0);
     }
@@ -1375,11 +1377,30 @@ DONE: A
     fn test_nested_cursor_clamps_and_switches_tab() {
         let mut s = nested_state();
         set_cursor(&mut s, usize::MAX);
-        assert_eq!(s.cursor, 4);
+        assert_eq!(s.active_list().idx(), 4);
         assert_eq!(s.selected().map(Item::title), Some("B"));
         s.switch_tab(TabAction::Toggle);
         s.clamp_indexes();
-        assert_eq!(s.cursor, 0);
+        assert_eq!(s.active_list().idx(), 0);
         assert_eq!(s.selected().map(Item::title), Some("X"));
+    }
+
+    #[test]
+    fn test_tabs_keep_independent_cursors() {
+        let mut s = state(&["a", "b", "c"], &["x", "y"]);
+        move_cursor(&mut s, KeyCode::Down);
+        move_cursor(&mut s, KeyCode::Down);
+        assert_eq!(s.todos.idx(), 2);
+        assert_eq!(s.dones.idx(), 0);
+
+        s.switch_tab(TabAction::Toggle);
+        move_cursor(&mut s, KeyCode::Down);
+        assert_eq!(s.todos.idx(), 2);
+        assert_eq!(s.dones.idx(), 1);
+        assert_eq!(s.selected().map(Item::title), Some("y"));
+
+        s.switch_tab(TabAction::Toggle);
+        assert_eq!(s.active_list().idx(), 2);
+        assert_eq!(s.selected().map(Item::title), Some("c"));
     }
 }
