@@ -7,12 +7,11 @@ use std::{
 };
 
 use crossterm::event::{self, Event, KeyCode};
-use unicode_width::UnicodeWidthStr;
 
 use crate::globals;
 use crate::helpers;
 use crate::item::Item;
-use crate::render::Renderer;
+use crate::render::{DrawListCtx, Renderer};
 use crate::tab::Tab;
 use crate::{
     action::{Action, InsertAction, TabAction},
@@ -467,96 +466,73 @@ impl App {
         let (cols, rows) = term_size;
         let col_mid = cols / 2;
         let last_row = rows - 1;
-
-        let draw_items = |r: &mut Renderer,
-                          items: &[Item],
-                          line_begin: &str,
-                          is_active_tab: bool,
-                          selected_row: Option<usize>,
-                          col_offset: u16,
-                          max_width: usize|
-         -> io::Result<()> {
-            let mut current_line = 1;
-            for (idx, item) in items.iter().enumerate() {
-                if current_line >= last_row {
-                    break;
-                }
-                let should_highlight = is_active_tab && Some(idx) == selected_row;
-
-                let num_width = items.len().to_string().len();
-
-                let line_label = if self.curr_state.show_number {
-                    format!("{:>width$}.", idx + 1, width = num_width)
-                } else {
-                    String::from(line_begin)
-                };
-
-                let full_line = format!("{} {}", line_label, item.title());
-                let offset = line_begin.width() + 1;
-                let (first_line, rest_lines) = helpers::split_to_fit(&full_line, max_width, offset);
-
-                r.text((col_offset, current_line), first_line, should_highlight)?;
-                current_line += 1;
-
-                let padding = " ".repeat(line_begin.width() + 1);
-                for line in rest_lines {
-                    if current_line >= last_row {
-                        break;
-                    }
-                    r.text(
-                        (col_offset, current_line),
-                        &format!("{}{}", padding, line),
-                        should_highlight,
-                    )?;
-                    current_line += 1;
-                }
-            }
-            Ok(())
-        };
-
         let cursor = self.curr_state.cursor;
+
         if self.fullscreen {
             let full_width = (cols as usize).saturating_sub(1);
             match self.curr_state.curr_tab {
-                Tab::Todos => draw_items(
-                    r,
+                Tab::Todos => r.draw_items(
                     self.curr_state.todos.items(),
-                    globals::TODO_INDICATOR,
-                    true,
-                    Some(cursor),
                     0,
-                    full_width,
+                    &mut DrawListCtx {
+                        is_active_tab: true,
+                        selected_row: Some(cursor),
+                        row: 0,
+                        current_line: 1,
+                        col_offset: 0,
+                        max_width: full_width,
+                        last_row,
+                        show_number: self.curr_state.show_number,
+                    },
                 )?,
-                Tab::Dones => draw_items(
-                    r,
+                Tab::Dones => r.draw_items(
                     self.curr_state.dones.items(),
-                    globals::DONE_INDICATOR,
-                    true,
-                    Some(cursor),
                     0,
-                    full_width,
+                    &mut DrawListCtx {
+                        is_active_tab: true,
+                        selected_row: Some(cursor),
+                        row: 0,
+                        current_line: 1,
+                        col_offset: 0,
+                        max_width: full_width,
+                        last_row,
+                        show_number: self.curr_state.show_number,
+                    },
                 )?,
             }
         } else {
             let left_width = (col_mid as usize).saturating_sub(1);
             let right_width = (cols - col_mid) as usize;
-            draw_items(
-                r,
+
+            r.draw_items(
                 self.curr_state.todos.items(),
-                globals::TODO_INDICATOR,
-                matches!(self.curr_state.curr_tab, Tab::Todos),
-                (matches!(self.curr_state.curr_tab, Tab::Todos)).then_some(cursor),
                 0,
-                left_width,
+                &mut DrawListCtx {
+                    is_active_tab: matches!(self.curr_state.curr_tab, Tab::Todos),
+                    selected_row: (matches!(self.curr_state.curr_tab, Tab::Todos))
+                        .then_some(cursor),
+                    row: 0,
+                    current_line: 1,
+                    col_offset: 0,
+                    max_width: left_width,
+                    last_row,
+                    show_number: self.curr_state.show_number,
+                },
             )?;
-            draw_items(
-                r,
+            r.draw_items(
                 self.curr_state.dones.items(),
-                globals::DONE_INDICATOR,
-                matches!(self.curr_state.curr_tab, Tab::Dones),
-                (matches!(self.curr_state.curr_tab, Tab::Dones)).then_some(cursor),
-                col_mid,
-                right_width,
+                0,
+                &mut DrawListCtx {
+                    is_active_tab: matches!(self.curr_state.curr_tab, Tab::Dones),
+                    selected_row: (matches!(self.curr_state.curr_tab, Tab::Dones))
+                        .then_some(cursor),
+                    row: 0,
+                    current_line: 1,
+                    col_offset: col_mid,
+                    max_width: right_width,
+                    last_row,
+                    show_number: self.curr_state.show_number,
+                },
             )?;
         }
         Ok(())
